@@ -126,7 +126,8 @@ Limen binds no global key. These commands are the entry points:
 
 Each feature is a global minor mode: `limen-trail-mode`, `limen-herdr-mode`, `limen-hooks-mode`,
 `limen-inbox-mode`, `limen-herd-mode`, `limen-model-mode`, `limen-usage-mode`,
-`limen-memex-live-mode`, `limen-complete-mode` and `limen-herdr-claude-auto-adopt-mode`.
+`limen-activity-mode`, `limen-memex-live-mode`, `limen-complete-mode` and
+`limen-herdr-claude-auto-adopt-mode`.
 
 The `limen` command line:
 

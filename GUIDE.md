@@ -24,7 +24,7 @@ supports is in [docs/integrations.md](docs/integrations.md).
 - [The question inbox](#the-question-inbox)
 - [Herd notices](#herd-notices)
 - [Working on something](#working-on-something)
-- [Model and context columns](#model-and-context-columns)
+- [Model, context and updated columns](#model-context-and-updated-columns)
 - [Live memex transcripts](#live-memex-transcripts)
 - [The message field](#the-message-field)
 - [Completion in the field](#completion-in-the-field)
@@ -99,6 +99,7 @@ A full Herdr setup:
 (limen-herd-mode 1)
 (limen-model-mode 1)
 (limen-usage-mode 1)
+(limen-activity-mode 1)
 ```
 
 Each hook-based mode asks for the hook events it needs. Modes turned on by the same command, or
@@ -630,7 +631,7 @@ project settings. Its `s` sends the choice's prompt to the agent at point instea
 with, from `W` or not; `limen-herdr-project-settings` keeps them, and `savehist-mode` keeps that
 across sessions. Each harness spells model and effort its own way, which `limen-provider` records.
 
-## Model and context columns
+## Model, context and updated columns
 
 `limen-model-mode` and `limen-usage-mode` fill the model and context columns of `herdr-status`:
 
@@ -646,6 +647,15 @@ the reasoning effort from the transcript. `limen-model-prefer` picks the display
 identifier. The context figure is what the next request re-sends against the model's window;
 `limen-usage-limits` maps model names to windows, `limen-usage-limit` covers the rest, and a count
 beyond the window read from the model moves it to the next of `limen-usage-windows`.
+
+`limen-activity-mode` fills the updated column with when each agent last worked: the later of its
+last hook and the last record of its transcript. An agent no hook has reached yet is read from the
+transcript its harness keeps, so one started earlier still has a time.
+
+```elisp
+(require 'limen-activity)
+(limen-activity-mode 1)
+```
 
 Both report as Herdr pane metadata under the token names the dashboard reads, so the columns
 follow whatever `herdr-status-model-token` and `herdr-status-context-token` say. Agents that

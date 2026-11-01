@@ -21,6 +21,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'parse-time)
 
 (defgroup limen-transcript nil
   "Read the tail of the transcript a provider writes."
@@ -55,6 +56,22 @@ answers nil."
 BYTES defaults to `limen-transcript-tail-bytes'."
   (when-let* ((text (limen-transcript-tail file bytes)))
     (split-string text "\n" t)))
+
+;;; The last record
+
+(defun limen-transcript-last-time (file)
+  "Return the time FILE's last timestamped record was written, or nil.
+A record's `timestamp' is an ISO 8601 string or milliseconds since the
+epoch.  The file's own modification time is no stand-in: a harness
+touches a transcript it resumes without adding to it."
+  (catch 'found
+    (dolist (line (nreverse (limen-transcript-lines file 65536)))
+      (let ((stamp (alist-get 'timestamp (limen-transcript-record line))))
+        (cond ((stringp stamp)
+               (when-let* ((time (ignore-errors (parse-iso8601-time-string stamp))))
+                 (throw 'found time)))
+              ((numberp stamp)
+               (throw 'found (seconds-to-time (/ stamp 1000.0)))))))))
 
 ;;; The last answer
 

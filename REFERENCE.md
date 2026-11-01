@@ -28,6 +28,7 @@ Every mode is global. Limen binds no global key.
 | `limen-herd-mode` | - | send herd notices; subscribes `herd`, binds `n` in `herdr-status` |
 | `limen-model-mode` | - | report each agent's model to Herdr; subscribes `model` |
 | `limen-usage-mode` | - | report each agent's context use to Herdr; subscribes `context window` |
+| `limen-activity-mode` | - | date each agent in `herdr-status`'s updated column by when it last worked; subscribes `activity` |
 | `limen-memex-live-mode` | - | redraw memex transcripts as agents work; subscribes `memex` |
 | `limen-complete-mode` | - | `@`, `#` and `/` completion in cera fields |
 

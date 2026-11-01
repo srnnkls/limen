@@ -98,5 +98,21 @@
           (should (equal (limen-transcript-effort file 'pi) "high")))
       (delete-file file))))
 
+(ert-deftest limen-transcript-dates-a-file-by-its-last-timestamped-record ()
+  (let ((file (make-temp-file "limen-transcript" nil ".jsonl")))
+    (unwind-protect
+        (progn
+          (write-region (concat "{\"timestamp\":\"2026-10-14T07:05:37.241Z\"}\n"
+                                "{\"type\":\"cost-state\"}\n")
+                        nil file nil 'silent)
+          (should (time-equal-p (limen-transcript-last-time file)
+                                (parse-iso8601-time-string "2026-10-14T07:05:37.241Z")))
+          (write-region "{\"timestamp\":1793000000000}\n" nil file t 'silent)
+          (should (time-equal-p (limen-transcript-last-time file)
+                                (seconds-to-time 1793000000.0)))
+          (write-region "{\"type\":\"reasoning\"}\n" nil file nil 'silent)
+          (should-not (limen-transcript-last-time file)))
+      (delete-file file))))
+
 (provide 'limen-transcript-tests)
 ;;; limen-transcript-tests.el ends here

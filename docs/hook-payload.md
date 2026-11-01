@@ -75,6 +75,7 @@ The built-in subscriptions:
 | `model` | `limen-model-mode` | `limen-model-provider-events` |
 | `context window` | `limen-usage-mode` | `limen-usage-provider-events` |
 | `memex` | `limen-memex-live-mode` | `limen-memex-live-events` |
+| `activity` | `limen-activity-mode` | `limen-activity-events` |
 
 A tool matcher lists names joined by `|`. Claude Code reads it as exact names, Codex as a regexp.
 
