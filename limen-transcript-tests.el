@@ -82,6 +82,23 @@
           (should (equal (limen-transcript-effort pi 'pi) "off")))
       (mapc #'delete-file (list claude codex pi)))))
 
+(ert-deftest limen-transcript-reads-the-effort-claude-answered-at ()
+  "An effort chosen at launch shows on the answers; a later `/effort' wins."
+  (let ((file (limen-transcript-tests--file
+               (concat "{\"type\":\"assistant\",\"effort\":\"xhigh\",\"message\":{}}\n"
+                       "{\"type\":\"assistant\",\"isSidechain\":true,\"effort\":\"low\",\"message\":{}}\n"
+                       "{\"type\":\"api-request\",\"params\":{\"output_config\":{\"effort\":\"max\"}}}\n")))
+        (append (lambda (file text)
+                  (with-temp-buffer
+                    (insert text)
+                    (write-region (point-min) (point-max) file t 'silent)))))
+    (unwind-protect
+        (progn
+          (should (equal (limen-transcript-effort file 'claude) "xhigh"))
+          (funcall append file "{\"type\":\"user\",\"message\":{\"content\":\"<local-command-stdout>Set effort level to medium</local-command-stdout>\"}}\n")
+          (should (equal (limen-transcript-effort file 'claude) "medium")))
+      (delete-file file))))
+
 (ert-deftest limen-transcript-follows-an-effort-set-after-it-was-read ()
   (let ((file (limen-transcript-tests--file
                "{\"type\":\"thinking_level_change\",\"thinkingLevel\":\"low\"}\n"))

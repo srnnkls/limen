@@ -191,14 +191,22 @@ found when the model is nowhere in the file."
 ;;; The effort
 
 (defun limen-transcript-claude-effort (text)
-  "Return the effort level Claude was last set to in TEXT, or nil.
-Claude writes `/effort' down as the output of a local command, and
-nowhere else in the transcript."
+  "Return the effort level Claude last ran at or was set to in TEXT, or nil.
+Claude stamps each answer with the effort it ran at, whether `--effort'
+or `/effort' chose it, and writes `/effort' down as the output of a
+local command before the next answer carries it."
   (cl-loop for line in (nreverse (split-string text "\n" t))
-           for record = (and (string-search "Set effort level to" line)
+           for record = (and (or (string-search "\"effort\":" line)
+                                 (string-search "Set effort level to" line))
                              (limen-transcript-record line))
-           for content = (and (equal (alist-get 'type record) "user")
+           for type = (alist-get 'type record)
+           for effort = (and (equal type "assistant")
+                             (not (alist-get 'isSidechain record))
+                             (alist-get 'effort record))
+           for content = (and (equal type "user")
                               (alist-get 'content (alist-get 'message record)))
+           when (and (stringp effort) (not (string-empty-p effort)))
+           return effort
            when (and (stringp content)
                      (string-match "\\`<local-command-stdout>Set effort level to \\([[:alnum:]-]+\\)"
                                    content))
