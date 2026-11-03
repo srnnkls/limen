@@ -144,13 +144,13 @@ Now hand the agent Emacs through Herdr. With herdr.el installed and configured:
 
 Answer `y` when Limen asks to install its hooks into `~/.claude/settings.json` and
 `~/.codex/hooks.json`. Start a Claude Code agent from `M-x herdr-transient`. Go back to your file,
-select a few lines and type a prompt into the agent's terminal. Before the model sees your
+select a few lines and send a message with `M-x herdr-message-send`. Before the model sees your
 prompt, the `UserPromptSubmit` hook adds a block like this one:
 
 ~~~text
 Emacs context
-focus: src/app.py:40:0-41:15
-recent: src/models.py:118, README.md:3 (visited before this prompt, newest first)
+sent from: src/app.py:40:0-41:15
+trace: src/app.py:40,12 · src/models.py:118 · README.md:3 (newest first)
 live: `limen context`; `limen --help` lists every command
 
 ```
@@ -266,7 +266,7 @@ Killing a file buffer keeps its entry, frozen to line and column and marked `liv
 visiting the file again resumes it. Virtual entries go with their buffer. Turning the mode off
 clears the trail, and so does `M-x limen-trail-clear`.
 
-The trail feeds `limen trail`, the `trail` section of `limen context`, and the `recent:` line of a
+The trail feeds `limen trail`, the `trail` section of `limen context`, and the `trace:` line of a
 [context block](#prompt-hooks). The mode costs no work per command.
 
 ## Diagnostics and compilations
@@ -478,15 +478,17 @@ Two events carry context:
 
 - `SessionStart` adds the output of `limen skill`, so the agent learns the commands on every
   start, `/clear` and compaction.
-- `UserPromptSubmit` adds the context block: a context you sent, if one is pending, the extra
-  header lines of other modules, a `focus:` line with the file and selected range, a `recent:`
-  line with up to `limen-hooks-recent-limit` trail entries, the `live:` pointer, and the selected
-  text, cut at `limen-hooks-selection-limit` characters. Text from subscribed features, such as
+- `UserPromptSubmit` adds the context block: a `sent from:` line, the extra header lines of other
+  modules, a `trace:` line with up to `limen-hooks-recent-limit` trail entries and the lines each
+  settled on, the `live:` pointer, and a selected region the message does not quote already, cut
+  at `limen-hooks-selection-limit` characters. A message sent from a buffer names where point
+  stood when it was sent, or the region it carries; a prompt typed into a terminal names the
+  terminal, `(this agent)` when it is the agent's own. Text from subscribed features, such as
   held [herd notices](#herd-notices), follows the block.
 
 The block shrinks when little changed. A prompt whose block equals the last one carries a single
-line saying so. One whose block differs only in some header lines carries those lines and names
-the ones that stand. After `limen-hooks-context-repeat` shortened prompts the whole block goes
+line saying so. One whose block differs only in some header lines carries those lines, names
+the ones gone, and names the ones that stand. After `limen-hooks-context-repeat` shortened prompts the whole block goes
 again, and a context you sent always goes whole.
 
 The hook finds its session by `LIMEN_SESSION`, then by the Herdr server and pane it ran in. A pane
@@ -591,10 +593,10 @@ for every workspace without a setting of its own.
 ```text
 [workspace] Agents here:
   w1:p2    memex-index (claude)
+Other workspaces: dotfiles (2 agents), herdr (1 agent).
 Reach one: herdr agent prompt <pane> "<msg>" (interrupts; `herdr agent
 get <pane>' first). Others: limen agents list [--workspace <label>].
 Arrivals are announced like this; do not reply.
-Other workspaces: dotfiles (2 agents), herdr (1 agent).
 ```
 
 None of this is typed into a terminal. It travels as hook context: a Claude Code agent at work

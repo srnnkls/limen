@@ -1199,10 +1199,14 @@ START-TEXT and END-TEXT refine the selection bounds."
         (setq spans (seq-take spans limit)))
       (cons (vconcat spans) truncated))))
 
+(defun limen--terminal-buffer-p (buffer)
+  "Return non-nil when BUFFER is a terminal of `limen-focus-terminal-modes'."
+  (with-current-buffer buffer
+    (seq-some (lambda (mode) (derived-mode-p mode)) limen-focus-terminal-modes)))
+
 (defun limen--terminal-window-p (window)
   "Return non-nil when WINDOW shows a terminal of `limen-focus-terminal-modes'."
-  (with-current-buffer (window-buffer window)
-    (seq-some (lambda (mode) (derived-mode-p mode)) limen-focus-terminal-modes)))
+  (limen--terminal-buffer-p (window-buffer window)))
 
 (defun limen--focus-window (context)
   "Return the window CONTEXT's focus is read from.

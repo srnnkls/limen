@@ -20,7 +20,7 @@ The CLI works for every harness, launched by Herdr or not.
 | Capability | Claude Code | Codex | Pi and Oh My Pi |
 | --- | --- | --- | --- |
 | Operations | CLI | CLI; the diff operations as MCP tools under `limen-herdr-mcp` | CLI; the diff operations as `limen_diff_*` tools under `limen-herdr-mcp` |
-| Passive selection | `focus:` line on the next prompt | `focus:` line on the next prompt | `focus:` line on the next prompt |
+| Prompt origin | `sent from:` and `trace:` lines on the next prompt | `sent from:` and `trace:` lines on the next prompt | `sent from:` and `trace:` lines on the next prompt |
 | Explicit context push | on the next prompt; without hooks, typed into the terminal | on the next prompt; without hooks, typed into the terminal | on the next prompt; without hooks, typed into the terminal |
 | Prompt hooks | `SessionStart`, `UserPromptSubmit` and the subscribed events, in `settings.json` | the same, in `hooks.json` | every event, translated by the `limen-hooks` extension |
 | Question inbox | `AskUserQuestion`, through `PreToolUse` and `PostToolUse` | `request_user_input_async`, read from the transcript on `Stop` | none: no question tool is named |

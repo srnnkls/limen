@@ -137,8 +137,12 @@ the pane the agent runs in does, the way a prompt hook finds it."
   "Return non-nil when Emacs shows a terminal for the agent SESSION integrates.
 An agent adopted quietly has a session and no terminal until the user
 opens one."
+  (buffer-live-p (limen-herdr-terminal-buffer session)))
+
+(defun limen-herdr-terminal-buffer (session)
+  "Return the terminal buffer of the agent SESSION integrates, or nil."
   (when-let* ((agent-session (limen-herdr-agent-session session)))
-    (buffer-live-p (herdr-agent-session-buffer agent-session))))
+    (herdr-agent-session-buffer agent-session)))
 
 (defun limen-herdr--set-state (session state)
   "Set Herdr SESSION's opaque adapter STATE."

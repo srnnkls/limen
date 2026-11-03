@@ -609,57 +609,76 @@ project answers for a pane Emacs never took up."
                    limen--sessions)
           nil))))
 
-(defun limen-hooks--recent-entry (record root)
-  "Return RECORD's trail entry text relative to ROOT, or nil when redacted."
-  (unless (alist-get 'redacted record)
+(defun limen-hooks--trace-entry (record root)
+  "Return RECORD's trail entry relative to ROOT with its settled lines, or nil.
+A redacted record and a terminal give nothing."
+  (unless (or (alist-get 'redacted record)
+              (when-let* ((mode (alist-get 'major_mode record)))
+                (seq-some (lambda (terminal)
+                            (provided-mode-derived-p (intern mode) terminal))
+                          limen-focus-terminal-modes)))
     (let ((file (alist-get 'file record))
-          (line (alist-get 'line (aref (or (alist-get 'points record) [])
-                                       0))))
-      (cond
-       ((and file (integerp line))
-        (format "%s:%d" (limen-herdr--context-path file root) line))
-       (file (limen-herdr--context-path file root))
-       (t (limen-herdr--buffer-label (alist-get 'name record)))))))
+          (lines (seq-uniq (seq-filter #'integerp
+                                       (mapcar (lambda (point) (alist-get 'line point))
+                                               (alist-get 'points record))))))
+      (concat (if file
+                  (limen-herdr--context-path file root)
+                (limen-herdr--buffer-label (alist-get 'name record)))
+              (if lines (concat ":" (mapconcat #'number-to-string lines ",")) "")))))
 
-(defun limen-hooks--focus-position (focus)
-  "Return FOCUS's selected range, or the line holding point, or nil."
-  (or (when-let* ((selection (alist-get 'selection focus)))
-        (limen-herdr--position-text selection))
-      (when-let* ((line (alist-get 'line (alist-get 'point focus))))
-        (number-to-string line))))
+(defun limen-hooks--trace-line (root)
+  "Return the `trace:' header line for ROOT, or nil without a trail."
+  (when (and limen-trail-mode (> limen-hooks-recent-limit 0))
+    (let* ((request (limen-make-request :interface 'cli :source 'hook
+                                        :project-root root
+                                        :frame (selected-frame)
+                                        :window (selected-window)))
+           (entries (seq-take
+                     (delq nil (mapcar (lambda (record)
+                                         (limen-hooks--trace-entry record root))
+                                       (limen-trail--list nil request)))
+                     limen-hooks-recent-limit)))
+      (when entries
+        (format "trace: %s (newest first)" (string-join entries " · "))))))
 
-(defun limen-hooks--focus (root)
-  "Return the focus record for a hook answered below ROOT, or nil."
-  (limen--focus-get nil (limen-make-request :interface 'cli :source 'hook
-                                            :project-root root
-                                            :frame (selected-frame)
-                                            :window (selected-window))))
-
-(defun limen-hooks--focus-line (focus root)
-  "Return the `focus:' header line for FOCUS below ROOT, or nil without one.
-Where the cursor sits is what a prompt usually means and rarely says, and
-a region says it more exactly still."
-  (when-let* ((focus)
-              (where (if-let* ((file (alist-get 'file focus)))
-                         (limen-herdr--context-path file root)
-                       (limen-herdr--buffer-label (alist-get 'name focus)))))
-    (format "focus: %s%s" where
-            (if-let* ((position (limen-hooks--focus-position focus)))
-                (concat ":" position)
-              ""))))
+(defun limen-hooks--origin (context session root)
+  "Return where SESSION's prompt was sent from, relative to ROOT, or nil.
+A message sent from a buffer, as CONTEXT records it, names the place
+point stood, or the region it quotes.  A prompt typed into a terminal
+names the terminal."
+  (cond
+   ((alist-get 'items context) nil)
+   (context
+    (when-let* ((where (or (limen-herdr--context-path (alist-get 'path context) root)
+                           (limen-herdr--buffer-label (alist-get 'buffer context)))))
+      (let ((position
+             (limen-herdr--position-text
+              (if (alist-get 'selected context)
+                  context
+                `((line . ,(or (alist-get 'point_line context) (alist-get 'line context)))
+                  (column . ,(or (alist-get 'point_column context)
+                                 (alist-get 'column context))))))))
+        (concat where (if position (concat ":" position) "")))))
+   ((limen--terminal-window-p (selected-window))
+    (let ((buffer (window-buffer (selected-window))))
+      (concat (limen-herdr--buffer-label (buffer-name buffer))
+              (if (and session (eq buffer (limen-herdr-terminal-buffer session)))
+                  " (this agent)"
+                ""))))))
 
 (defun limen-hooks--fence (text)
   "Return TEXT as a fenced block on its own paragraph."
   (format "\n\n```\n%s\n```" (string-trim-right text)))
 
-(defun limen-hooks--selection-block (focus &optional sent)
-  "Return the fenced text FOCUS has selected, or nil.
-Nothing is returned when there is no selection or when SENT, the text
-the prompt already carries, holds that selection.  A selection longer
-than `limen-hooks-selection-limit' is cut there."
-  (when-let* ((text (alist-get 'text (alist-get 'selection focus)))
-              ((not (string-blank-p text)))
-              ((not (and sent (string-search (string-trim text) sent)))))
+(defun limen-hooks--selection-block (context)
+  "Return the fenced region CONTEXT was sent with, or nil.
+Nothing is returned without a selected region or when the message quotes
+it already.  A selection longer than `limen-hooks-selection-limit' is
+cut there."
+  (when-let* (((alist-get 'selected context))
+              ((not (alist-get 'quoted context)))
+              (text (alist-get 'text context))
+              ((not (string-blank-p text))))
     (let ((rest (- (length text) limen-hooks-selection-limit)))
       (concat (limen-hooks--fence
                (if (> rest 0) (substring text 0 limen-hooks-selection-limit) text))
@@ -667,59 +686,28 @@ than `limen-hooks-selection-limit' is cut there."
                   (format "\n(%d more characters selected)" rest)
                 "")))))
 
-(defun limen-hooks--recent-line (root context)
-  "Return the `recent:' header line for ROOT, omitting CONTEXT's own file."
-  (when (and limen-trail-mode (> limen-hooks-recent-limit 0))
-    (let* ((request (limen-make-request :interface 'cli :source 'hook
-                                        :project-root root
-                                        :frame (selected-frame)
-                                        :window (selected-window)))
-           (own (and (alist-get 'path context)
-                     (limen-herdr--context-path (alist-get 'path context) root)))
-           (entries
-            (seq-take
-             (seq-remove
-              (lambda (entry)
-                (and own (or (equal entry own)
-                             (string-prefix-p (concat own ":") entry))))
-              (delq nil
-                    (mapcar (lambda (record)
-                              (limen-hooks--recent-entry record root))
-                            (append (limen-trail--list nil request) nil))))
-             limen-hooks-recent-limit)))
-      (when entries
-        (format "recent: %s (visited before this prompt, newest first)"
-                (string-join entries ", "))))))
-
-(defun limen-hooks--render (context root)
-  "Return the prompt context block for CONTEXT below ROOT."
+(defun limen-hooks--render (context session root)
+  "Return the context block for SESSION's prompt, sent with CONTEXT, below ROOT."
   (let* ((items (alist-get 'items context))
-         (fields (cond
-                  ((and (vectorp items) (> (length items) 0))
-                   (cons "files:"
-                         (mapcar (lambda (item)
-                                   (limen-herdr--context-item-text item root))
-                                 items)))
-                  (context (limen-herdr--context-fields context root))))
+         (files (when (and (vectorp items) (> (length items) 0))
+                  (cons "files:"
+                        (mapcar (lambda (item)
+                                  (limen-herdr--context-item-text item root))
+                                items))))
+         (origin (limen-hooks--origin context session root))
          (extra (mapcan (lambda (function)
                           (copy-sequence (funcall function context root)))
                         limen-herdr-context-fields-functions))
-         (focus (limen-hooks--focus root))
-         (focus-line (limen-hooks--focus-line focus root))
-         (recent (limen-hooks--recent-line root context))
-         (text (alist-get 'text context)))
+         (trace (limen-hooks--trace-line root)))
     (concat
      "Emacs context\n"
-     (string-join (append fields extra
-                          (and focus-line (list focus-line))
-                          (and recent (list recent))
+     (string-join (append files
+                          (and origin (list (concat "sent from: " origin)))
+                          extra
+                          (and trace (list trace))
                           (list limen-hooks--live-line))
                   "\n")
-     (if (and text (not (string-empty-p text))
-              (not (alist-get 'quoted context)))
-         (limen-hooks--fence text)
-       "")
-     (or (limen-hooks--selection-block focus text) ""))))
+     (or (limen-hooks--selection-block context) ""))))
 
 (defun limen-hooks--block-parts (block)
   "Return BLOCK as its heading, its field lines, and the text below them."
@@ -731,7 +719,7 @@ than `limen-hooks-selection-limit' is cut there."
 
 (defun limen-hooks--field-name (line)
   "Return the name LINE gives its value, or LINE itself."
-  (if (string-match "\\`\\([a-z_]+\\):" line)
+  (if (string-match "\\`\\([a-z_]+\\(?: [a-z_]+\\)*\\):" line)
       (match-string 1 line)
     line))
 
@@ -745,12 +733,17 @@ told apart from one it was not: an unnamed line, or a changed body."
                (seq-every-p (lambda (line)
                               (not (equal line (limen-hooks--field-name line))))
                             (append lines last-lines)))
-      (let ((changed (seq-remove (lambda (line) (member line last-lines)) lines))
-            (kept (seq-filter (lambda (line) (member line last-lines)) lines)))
-        (when changed
+      (let* ((changed (seq-remove (lambda (line) (member line last-lines)) lines))
+             (kept (seq-filter (lambda (line) (member line last-lines)) lines))
+             (names (mapcar #'limen-hooks--field-name lines))
+             (removed (seq-remove (lambda (name) (member name names))
+                                  (mapcar #'limen-hooks--field-name last-lines))))
+        (when (or changed removed)
           (string-join
            (append (list (concat heading " — changed since the last prompt"))
                    changed
+                   (when removed
+                     (list (format "removed: %s" (string-join removed ", "))))
                    (when kept
                      (list (format "unchanged: %s"
                                    (string-join
@@ -766,7 +759,7 @@ changed, or one line saying the context stands as it was."
   (let ((pending (and session (gethash session limen-hooks--pending))))
     (when session
       (remhash session limen-hooks--pending))
-    (let* ((block (limen-hooks--render pending root))
+    (let* ((block (limen-hooks--render pending session root))
            (last (and session (gethash session limen-hooks--last)))
            (shortened (and session (gethash session limen-hooks--shortened 0)))
            (whole (lambda ()

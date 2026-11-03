@@ -175,7 +175,7 @@ endpoint when there is one.
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `limen-hooks-command` | string or nil | `nil` | command the installed hooks run, without `hook PROVIDER`; nil finds `limen` on `exec-path`, then the package's `bin/limen` |
-| `limen-hooks-recent-limit` | integer ≥ 0 | `5` | trail entries on the `recent:` line |
+| `limen-hooks-recent-limit` | integer ≥ 0 | `5` | trail entries on the `trace:` line |
 | `limen-hooks-context-repeat` | natural number | `5` | shortened prompts before the whole block is repeated; 0 never repeats on its own |
 | `limen-hooks-answer-unattached` | boolean | `nil` | answer a pane Emacs holds no session for, with the session of its working directory's project |
 | `limen-hooks-selection-limit` | integer ≥ 0 | `2000` | characters of selected text a prompt carries |

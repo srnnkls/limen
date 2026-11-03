@@ -221,7 +221,7 @@
       (unless (limen-session-closed-p session)
         (limen-close-session session)))))
 
-(ert-deftest limen-hooks-output-renders-pending-context-then-recent ()
+(ert-deftest limen-hooks-output-renders-the-origin-then-the-trace ()
   (limen-hooks-tests--with-trail
     (let* ((root (file-truename (make-temp-file "limen-hooks-root" t)))
            (files (mapcar (lambda (name)
@@ -251,32 +251,27 @@
             (should (equal (limen-hooks-tests--context request root)
                            (cons "UserPromptSubmit"
                                  (concat "Emacs context\n"
-                                         "file: c.el:3:0-3:6\n"
-                                         "mode: emacs-lisp-mode\n"
-                                         "focus: c.el:3\n"
-                                         "recent: b.el:2, a.el:1 (visited before this prompt, newest first)\n"
-                                         "live: `limen context`; `limen --help` lists every command"
-                                         "\n\n```\nline 3\n```"))))
+                                         "sent from: c.el:3:0\n"
+                                         "trace: c.el:3 · b.el:2 · a.el:1 (newest first)\n"
+                                         "live: `limen context`; `limen --help` lists every command"))))
             (should (zerop (hash-table-count limen-hooks--pending)))
-            (let ((plain (concat "Emacs context\n"
-                                 "focus: c.el:3\n"
-                                 "recent: c.el:3, b.el:2, a.el:1 (visited before this prompt, newest first)\n"
-                                 "live: `limen context`; `limen --help` lists every command")))
-              (should (equal (limen-hooks-tests--context request root)
-                             (cons "UserPromptSubmit" plain)))
-              (should (equal (limen-hooks-tests--context request root)
-                             (cons "UserPromptSubmit"
-                                   "Emacs context: unchanged; `limen context` reads the live state.")))
-              (limen-hooks-tests--visit (nth 0 files) 1)
-              (should (equal (limen-hooks-tests--context request root)
-                             (cons "UserPromptSubmit"
-                                   (concat "Emacs context — changed since the last prompt\n"
-                                           "focus: a.el:1\n"
-                                           "recent: a.el:1, c.el:3, b.el:2 (visited before this prompt, newest first)\n"
-                                           "unchanged: live")))))
+            (should (equal (limen-hooks-tests--context request root)
+                           (cons "UserPromptSubmit"
+                                 (concat "Emacs context — changed since the last prompt\n"
+                                         "removed: sent from\n"
+                                         "unchanged: trace, live"))))
+            (should (equal (limen-hooks-tests--context request root)
+                           (cons "UserPromptSubmit"
+                                 "Emacs context: unchanged; `limen context` reads the live state.")))
+            (limen-hooks-tests--visit (nth 0 files) 1)
+            (should (equal (limen-hooks-tests--context request root)
+                           (cons "UserPromptSubmit"
+                                 (concat "Emacs context — changed since the last prompt\n"
+                                         "trace: a.el:1 · c.el:3 · b.el:2 (newest first)\n"
+                                         "unchanged: live"))))
             (let ((limit (let ((limen-hooks-recent-limit 1))
                            (limen-hooks-tests--context request root))))
-              (should (string-match-p "recent: a\\.el:1 (" (cdr limit))))
+              (should (string-match-p "trace: a\\.el:1 (" (cdr limit))))
             (let ((start (limen-hooks-tests--context
                           (limen-hooks-tests--hook-request
                            "codex" "SessionStart" (limen-session-id session) root)
@@ -542,14 +537,14 @@
         (progn
           (puthash session context limen-hooks--pending)
           (should (string-match-p
-                   "^buffer: \\*scratch\\*:1:0$"
+                   "^sent from: \\*scratch\\*:1:0$"
                    (cdr (limen-hooks-tests--context
                          (limen-hooks-tests--hook-request
                           "codex" "UserPromptSubmit" (limen-session-id session) other)
                          other))))
           (puthash session context limen-hooks--pending)
           (should (string-match-p
-                   "^buffer: \\*scratch\\*:1:0$"
+                   "^sent from: \\*scratch\\*:1:0$"
                    (cdr (limen-hooks-tests--context
                          (append (limen-hooks-tests--hook-request
                                   "codex" "UserPromptSubmit" nil other)
@@ -570,7 +565,7 @@
           (should (= (hash-table-count limen-hooks--pending) 1))
           (let ((limen-hooks-answer-unattached t))
             (should (string-match-p
-                     "^buffer: \\*scratch\\*:1:0$"
+                     "^sent from: \\*scratch\\*:1:0$"
                      (cdr (limen-hooks-tests--context
                            (limen-hooks-tests--hook-request
                             "codex" "UserPromptSubmit" nil root)
@@ -747,68 +742,73 @@ nothing to snapshot."
 (provide 'limen-hooks-tests)
 ;;; limen-hooks-tests.el ends here
 
-(ert-deftest limen-hooks-focus-line-reports-an-active-region-as-a-range ()
+(define-derived-mode limen-hooks-tests--terminal-mode special-mode "Term"
+  "A stand-in for an agent's terminal.")
+
+(ert-deftest limen-hooks-origin-names-where-point-stood-when-sent ()
   (limen-hooks-tests--with-trail
-    (let* ((root (file-truename (make-temp-file "limen-hooks-focus" t)))
+    (let* ((root (file-truename (make-temp-file "limen-hooks-origin" t)))
            (file (expand-file-name "a.el" root))
            (session (limen-open-session :provider 'claude :project-root root))
            (limen-herdr-context-fields-functions nil)
            (limen-hooks--pending (make-hash-table :test #'eq))
            (limen-hooks--last (make-hash-table :test #'eq))
            (limen-hooks-context-attached-only nil)
+           (limen-focus-terminal-modes '(limen-hooks-tests--terminal-mode))
            (request (limen-hooks-tests--hook-request
                      "claude" "UserPromptSubmit" (limen-session-id session) root))
+           (terminal (generate-new-buffer "*herdr: agent*"))
+           (own nil)
            buffer)
       (unwind-protect
-          (progn
+          (cl-letf (((symbol-function 'limen-herdr-terminal-buffer)
+                     (lambda (_session) own)))
             (with-temp-file file (insert "line 1\nline 2\nline 3\n"))
             (setq buffer (limen-hooks-tests--visit file 1))
-            (should (string-match-p "^focus: a\\.el:1$"
-                                    (cdr (limen-hooks-tests--context request root))))
-            (with-current-buffer buffer
-              (goto-char (point-min))
-              (set-mark (point))
-              (forward-line 2)
-              (end-of-line)
-              (let ((mark-active t)
-                    (transient-mark-mode t))
-                (let ((block (cdr (limen-hooks-tests--context request root))))
-                  (should (string-match-p "^focus: a\\.el:1:0-3:6$" block))
-                  (should (string-suffix-p "\n\n```\nline 1\nline 2\nline 3\n```" block)))
-                (should (equal (cdr (limen-hooks-tests--context request root))
-                               "Emacs context: unchanged; `limen context` reads the live state."))
-                (forward-line -1)
-                (end-of-line)
-                (let ((limen-hooks-selection-limit 9))
-                  (let ((block (cdr (limen-hooks-tests--context request root))))
-                    (should (string-match-p "^focus: a\\.el:1:0-2:6$" block))
-                    (should (string-suffix-p
-                             "\n\n```\nline 1\nli\n```\n(4 more characters selected)" block))))
-                (puthash session '((path . "/elsewhere/b.el") (line . 1) (column . 0)
-                                   (end_line . 2) (end_column . 6) (text . "line 1\nline 2"))
-                         limen-hooks--pending)
-                (let ((block (cdr (limen-hooks-tests--context request root))))
-                  (should (= 3 (length (split-string block "```"))))
-                  (should (string-suffix-p "```\nline 1\nline 2\n```" block)))
-                ;; A focus the sent region holds is not repeated under it.
-                (puthash session '((path . "/elsewhere/b.el") (line . 1) (column . 0)
-                                   (end_line . 3) (end_column . 6)
-                                   (text . "line 1\nline 2\nline 3"))
-                         limen-hooks--pending)
-                (let ((block (cdr (limen-hooks-tests--context request root))))
-                  (should (= 3 (length (split-string block "```"))))
-                  (should (string-suffix-p "```\nline 1\nline 2\nline 3\n```" block)))
-                ;; Nor is a region the message quotes itself.
-                (puthash session '((quoted . t) (selected . t) (path . "/elsewhere/b.el")
+            (with-current-buffer terminal (limen-hooks-tests--terminal-mode))
+            (cl-flet ((block (pending)
+                        (puthash session pending limen-hooks--pending)
+                        (cdr (limen-hooks-tests--context request root))))
+              (let ((sent (block `((path . ,file) (line . 2) (column . 0)
+                                   (end_line . 2) (end_column . 6) (text . "line 2")
+                                   (point_line . 2) (point_column . 3)))))
+                (should (string-match-p "^sent from: a\\.el:2:3$" sent))
+                (should-not (string-search "```" sent)))
+              (let ((sent (block '((selected . t) (path . "/elsewhere/b.el")
+                                   (line . 1) (column . 0) (end_line . 2) (end_column . 6)
+                                   (text . "line 1\nline 2")))))
+                (should (string-match-p "^sent from: /elsewhere/b\\.el:1:0-2:6$" sent))
+                (should (string-suffix-p "\n\n```\nline 1\nline 2\n```" sent)))
+              (let ((limen-hooks-selection-limit 9))
+                (should (string-suffix-p
+                         "\n\n```\nline 1\nli\n```\n(4 more characters selected)"
+                         (block '((selected . t) (path . "/elsewhere/b.el")
+                                  (line . 1) (column . 0) (end_line . 2) (end_column . 6)
+                                  (text . "line 1\nline 2"))))))
+              ;; A region the message quotes itself is not repeated.
+              (let ((sent (block '((quoted . t) (selected . t) (path . "/elsewhere/b.el")
                                    (line . 1) (column . 0) (end_line . 3) (end_column . 6)
-                                   (text . "line 1\nline 2\nline 3"))
-                         limen-hooks--pending)
-                (let ((block (cdr (limen-hooks-tests--context request root))))
-                  (should-not (string-search "```" block))
-                  (should (string-search "selection: /elsewhere/b.el:1:0-3:6" block))))))
+                                   (text . "line 1\nline 2\nline 3")))))
+                (should (string-match-p "^sent from: /elsewhere/b\\.el:1:0-3:6$" sent))
+                (should-not (string-search "```" sent)))
+              (let ((sent (block '((buffer . "*notes*") (line . 4) (column . 1)
+                                   (point_line . 4) (point_column . 2)))))
+                (should (string-match-p "^sent from: \\*notes\\*:4:2$" sent))))
+            ;; Nothing sent, and no terminal selected: no origin to name.
+            (should-not (string-search "sent from:"
+                                       (cdr (limen-hooks-tests--context request root))))
+            (set-window-buffer (selected-window) terminal)
+            (limen-trail--visit)
+            (let ((typed (cdr (limen-hooks-tests--context request root))))
+              (should (string-match-p "^sent from: \\*herdr: agent\\*$" typed))
+              (should-not (string-search "trace: *herdr" typed)))
+            (setq own terminal)
+            (should (string-match-p "^sent from: \\*herdr: agent\\* (this agent)$"
+                                    (cdr (limen-hooks-tests--context request root)))))
         (when (buffer-live-p buffer)
           (with-current-buffer buffer (set-buffer-modified-p nil))
           (kill-buffer buffer))
+        (kill-buffer terminal)
         (limen-close-session session)
         (delete-directory root t)))))
 
