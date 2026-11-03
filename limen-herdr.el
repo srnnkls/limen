@@ -1012,9 +1012,11 @@ derives."
       (progn (message "Claude gave no name; offering a derived one")
              (herdr-agent-derive-name entry))))
 
-(defcustom limen-herdr-auto-name-turns 3
+(defcustom limen-herdr-auto-name-turns 1
   "Turns an agent finishes under a generic label before Claude names it.
-`limen-herdr-auto-name-mode' counts them."
+`limen-herdr-auto-name-mode' counts them.  One turn leaves the opening
+request in Memex, which says what the session is about; waiting longer
+keeps the agent under its harness's name while it works."
   :type 'natnum
   :group 'limen-herdr)
 
