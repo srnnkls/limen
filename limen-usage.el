@@ -90,6 +90,11 @@ Limen."
                 :value-type (repeat (list string)))
   :group 'limen-usage)
 
+(defvar limen-usage--session-windows (make-hash-table :test #'equal)
+  "The context window each session counts against, keyed by session id.
+Claude names its window only to a status line, never in a transcript or
+the hook event ending a turn.")
+
 (defun limen-usage--limit (model held)
   "Return the context window MODEL answers on, wide enough for HELD tokens."
   (let ((named (or (and (stringp model)
@@ -195,17 +200,37 @@ on a socket, so both are left until the hook's filter has returned, the
 way `limen-model' leaves its own."
   (when-let* ((server (alist-get 'server payload))
               (pane (alist-get 'pane payload)))
-    (if-let* ((usage (limen-usage-of payload)))
-        (run-at-time 0 nil #'limen-usage-report server pane usage)
-      (when-let* (((limen-usage--asked-for-p provider payload))
-                  (transcript (alist-get 'transcript_path payload)))
-        (run-at-time 0 nil #'limen-usage--report server pane transcript
-                     (intern provider)))))
+    (let ((window (limen-usage--session-window payload)))
+      (if-let* ((usage (limen-usage-of payload)))
+          (run-at-time 0 nil #'limen-usage-report server pane usage)
+        (when-let* (((or (limen-usage--asked-for-p provider payload)
+                         (numberp (alist-get 'context_window payload))))
+                    (transcript (alist-get 'transcript_path payload)))
+          (apply #'run-at-time 0 nil #'limen-usage--report server pane transcript
+                 (intern provider) (and window (list window)))))))
   nil)
 
-(defun limen-usage--report (server pane transcript provider)
-  "Report what PROVIDER's TRANSCRIPT holds as PANE's context window on SERVER."
-  (when-let* ((latest (limen-usage-of-transcript transcript provider)))
+(defun limen-usage--session-window (payload)
+  "Return the context window PAYLOAD's session counts against, or nil.
+A window PAYLOAD names is remembered for its session, whose later events
+may name none."
+  (let ((session (alist-get 'session_id payload))
+        (window (alist-get 'context_window payload)))
+    (cond
+     ((not (and (stringp session) (not (string-empty-p session))))
+      (and (numberp window) window))
+     ((numberp window) (puthash session window limen-usage--session-windows))
+     (t (gethash session limen-usage--session-windows)))))
+
+(defun limen-usage--report (server pane transcript provider &optional window)
+  "Report what PROVIDER's TRANSCRIPT holds as PANE's context window on SERVER.
+WINDOW is the window the session counts against, for a transcript that
+names none."
+  (when-let* ((answer (limen-transcript-answer transcript provider))
+              (latest (limen-usage-of-answer
+                       (if (and window (not (alist-get 'window answer)))
+                           (cons (cons 'window window) answer)
+                         answer))))
     (limen-usage-report server pane
                         (limen-usage-format (car latest) (cdr latest)))))
 

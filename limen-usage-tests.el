@@ -223,6 +223,34 @@ A SIDECHAIN line is marked as a subagent's."
                                    (context_window . 400)))
                  "48k/200k")))
 
+(ert-deftest limen-usage-reads-a-transcript-on-the-window-its-status-line-named ()
+  (let ((limen-usage--session-windows (make-hash-table :test #'equal))
+        (file (limen-usage-tests--transcript
+               (list (limen-usage-tests--answer "claude-opus-5-5" 188000))))
+        scheduled reported)
+    (unwind-protect
+        (cl-letf (((symbol-function 'run-at-time)
+                   (lambda (_time _repeat function &rest arguments)
+                     (push (cons function arguments) scheduled)))
+                  ((symbol-function 'limen-usage-report)
+                   (lambda (_server _pane usage) (push usage reported))))
+          (limen-usage--report-event
+           "claude"
+           `((hook_event_name . "StatusLine") (session_id . "s")
+             (context_window . 1000000) (server . "/tmp/alpha.sock")
+             (pane . "%1") (transcript_path . ,file))
+           nil nil)
+          (limen-usage--report-event
+           "claude"
+           `((hook_event_name . "Stop") (session_id . "s")
+             (server . "/tmp/alpha.sock") (pane . "%1")
+             (transcript_path . ,file))
+           nil nil)
+          (should (equal (mapcar #'last scheduled) '((1000000) (1000000))))
+          (dolist (call scheduled) (apply (car call) (cdr call)))
+          (should (equal reported '("188k/1M" "188k/1M"))))
+      (delete-file file))))
+
 (ert-deftest limen-usage-passes-over-an-agent-already-counted ()
   (let ((limen-usage-token "context"))
     (should (limen-usage--reported-p '((tokens . ((context . "48k/258k"))))))
