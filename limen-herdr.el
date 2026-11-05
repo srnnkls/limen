@@ -1009,8 +1009,7 @@ derives."
   (or (with-temp-message "Naming the agent…"
         (when-let* ((description (limen-herdr--name-description entry)))
           (limen-herdr--ask-name description)))
-      (progn (message "Claude gave no name; offering a derived one")
-             (herdr-agent-derive-name entry))))
+      (herdr-agent-derive-name entry)))
 
 (defcustom limen-herdr-auto-name-turns 1
   "Turns an agent finishes under a generic label before Claude names it.
@@ -1064,8 +1063,9 @@ A taken name gives way to the unique one herdr would take instead."
       (condition-case err
           (herdr-agent-rename (cons server (alist-get 'terminal_id entry))
                               (if (equal name slug) title name))
-        (error (message "Limen could not name agent %s: %s"
-                        pane (error-message-string err)))))))
+        (error (let ((inhibit-message t))
+                 (message "Limen could not name agent %s: %s"
+                          pane (error-message-string err))))))))
 
 (defun limen-herdr--auto-name (server pane)
   "Have Claude name the agent in PANE on SERVER, if it is still generic."

@@ -271,7 +271,6 @@ failing mise is reported and CALLBACK still called."
                   (message "Limen workon: mise failed in %s: %s"
                            (abbreviate-file-name worktree) error)
                   (funcall callback)))
-        (message "Provisioning %s with mise..." (abbreviate-file-name worktree))
         (limen-workon-process
          worktree (list "mise" "trust" "--quiet" "-C" worktree)
          (lambda (_)
@@ -363,7 +362,6 @@ OPTIONS is the plist `limen-workon--options' returns."
     (funcall
      (plist-get item :branch) root options
      (lambda (branch base)
-       (message "Preparing %s..." branch)
        (limen-workon-worktree
         root branch base
         (lambda (worktree)
@@ -371,9 +369,7 @@ OPTIONS is the plist `limen-workon--options' returns."
             (funcall prepare worktree root))
           (funcall (plist-get item :prompt) worktree harness
                    (lambda (prompt)
-                     (limen-workon--launch place session worktree options prompt)
-                     (message "Working on %s in %s" branch
-                              (abbreviate-file-name worktree))))))))))
+                     (limen-workon--launch place session worktree options prompt)))))))))
 
 (defun limen-workon-prompt (place item &optional options)
   "Send PLACE's agent ITEM's prompt, with the extra prompt OPTIONS carry.
@@ -432,7 +428,6 @@ With SEND the choice goes to the agent at point instead."
         (progn
           (limen-workon-refresh root)
           (limen-workon--choose place candidates options send))
-      (message "Asking what to work on in %s..." (abbreviate-file-name root))
       (limen-workon-refresh
        root (lambda () (limen-workon--choose place candidates options send))))))
 

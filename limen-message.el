@@ -718,9 +718,7 @@ the session's, in turn; the status line names the one taken."
                     (car scopes))))
     (setf (limen-message--state-annotations state) scope
           limen-message--picked-annotations (list scope))
-    (limen-message--show-status state)
-    (message "Annotations: %s"
-             (or (alist-get scope limen-scholia-scopes) "none"))))
+    (limen-message--show-status state)))
 
 (defun limen-message--annotation-preface (target)
   "Return the annotations the message being sent to TARGET carries, or nil."
@@ -859,9 +857,7 @@ rather than wrapping it."
         (setf (limen-message--state-cursor state) bounded
               (limen-message--state-role state) (car (nth bounded messages))
               (limen-message--state-latest state) (cdr (nth bounded messages)))
-        (limen-message--show-context state))
-      (message "Message %d of %d%s" (1+ bounded) (length messages)
-               (if (= bounded 0) ", the latest" "")))))
+        (limen-message--show-context state)))))
 
 (defun limen-message-older ()
   "Show the message the agent sent before the one above the composer."
@@ -904,14 +900,12 @@ towards the draft the walk started from, which is held while it lasts."
        ((null bounded) nil)
        ((< bounded 0)
         (setf (limen-message--state-recalled state) nil)
-        (cera-set-input (or (limen-message--state-draft state) ""))
-        (message "Draft"))
+        (cera-set-input (or (limen-message--state-draft state) "")))
        (t
         (unless recalled
           (setf (limen-message--state-draft state) (cera-input-text)))
         (setf (limen-message--state-recalled state) bounded)
-        (cera-set-input (nth bounded history))
-        (message "Sent %d of %d" (1+ bounded) (length history)))))))
+        (cera-set-input (nth bounded history)))))))
 
 (defun limen-message--without-completion (command)
   "Return COMMAND unless a completion menu is open on the input."
@@ -958,10 +952,7 @@ takes in both sides from where it stands."
   (setq limen-message-user-messages (not limen-message-user-messages))
   (when-let* ((state (limen-message--state-here))
               ((limen-message--current-p state)))
-    (limen-message--finish state))
-  (message (if limen-message-user-messages
-               "Showing both sides"
-             "Showing what the agent said")))
+    (limen-message--finish state)))
 
 (defun limen-message-cycle-messages ()
   "Show the next of `limen-message-message-counts' messages in the pane."
@@ -972,8 +963,7 @@ takes in both sides from where it stands."
               (next (or (cadr (member (limen-message--messages-shown) counts))
                         (car counts))))
     (setq limen-message--shown next)
-    (limen-message--show-context state)
-    (message "Showing %d message%s" next (if (= next 1) "" "s"))))
+    (limen-message--show-context state)))
 
 (defun limen-message-toggle ()
   "Show the whole message in the active composer, or only its preview."

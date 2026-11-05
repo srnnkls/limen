@@ -39,7 +39,11 @@
 (defun limen-herdr-transient--status (target)
   "Show TARGET's Limen integration status."
   (interactive (list (limen-herdr-transient--target)))
-  (message "%S" (limen-herdr-status target)))
+  (let ((status (limen-herdr-status target)))
+    (message "Limen: %s | Provider: %s | Transport: %s"
+             (alist-get 'availability status)
+             (or (alist-get 'provider status) "none")
+             (or (alist-get 'transport status) "none"))))
 
 (defun limen-herdr-transient--toggle-auto-adopt ()
   "Toggle automatic Claude Code adoption."
