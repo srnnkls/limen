@@ -1029,7 +1029,8 @@ An agent labeled with its harness alone counts as well.  Case is ignored."
 (defvar limen-herdr-auto-name-mode)
 
 (defvar limen-herdr--turns (make-hash-table :test #'equal)
-  "Turns counted toward naming each agent, keyed by server and pane.")
+  "Turns counted toward naming each agent, keyed by server and pane.
+An agent no prompt has asked anything of yet has no entry.")
 
 (defun limen-herdr--generic-label-p (label harness)
   "Return non-nil when LABEL says no more than that HARNESS runs."
@@ -1079,16 +1080,24 @@ A taken name gives way to the unique one herdr would take instead."
 
 (defun limen-herdr--on-turn (_provider payload _session _request)
   "Count the turn hook PAYLOAD ends, naming its agent every few of them.
-Answers nil, adding nothing to the context a prompt carries."
-  (when-let* (((equal (alist-get 'hook_event_name payload) "Stop"))
-              (server (alist-get 'server payload))
-              (pane (alist-get 'pane payload)))
-    (let* ((key (cons server pane))
-           (turns (1+ (gethash key limen-herdr--turns 0))))
-      (if (< turns limen-herdr-auto-name-turns)
-          (puthash key turns limen-herdr--turns)
-        (puthash key 0 limen-herdr--turns)
-        (run-with-timer 0 nil #'limen-herdr--auto-name server pane))))
+Turns count from the first prompt that asks something: before it the
+session holds nothing to be named after.  Answers nil, adding nothing to
+the context a prompt carries."
+  (when-let* ((server (alist-get 'server payload))
+              (pane (alist-get 'pane payload))
+              (key (cons server pane)))
+    (pcase (alist-get 'hook_event_name payload)
+      ("UserPromptSubmit"
+       (let ((prompt (alist-get 'prompt payload)))
+         (when (and (stringp prompt) (not (string-blank-p prompt)))
+           (puthash key (gethash key limen-herdr--turns 0) limen-herdr--turns))))
+      ("Stop"
+       (when-let* ((counted (gethash key limen-herdr--turns)))
+         (let ((turns (1+ counted)))
+           (if (< turns limen-herdr-auto-name-turns)
+               (puthash key turns limen-herdr--turns)
+             (puthash key 0 limen-herdr--turns)
+             (run-with-timer 0 nil #'limen-herdr--auto-name server pane)))))))
   nil)
 
 ;;;###autoload
@@ -1097,13 +1106,15 @@ Answers nil, adding nothing to the context a prompt carries."
 An agent labeled with its harness, its harness's default title or
 herdr's placeholder is named by Claude, as `limen-herdr-agent-name'
 names one, every `limen-herdr-auto-name-turns' turns until it has a
-name.  Enabling subscribes the Stop hook; disabling unsubscribes it."
+name, counting from its first prompt that asks something.  Enabling
+subscribes the UserPromptSubmit and Stop hooks; disabling unsubscribes
+them."
   :global t
   :group 'limen-herdr
   (cond
    (limen-herdr-auto-name-mode
     (require 'limen-hooks)
-    (limen-hooks-subscribe "auto-name" :events '(("Stop"))
+    (limen-hooks-subscribe "auto-name" :events '(("UserPromptSubmit") ("Stop"))
                            :function #'limen-herdr--on-turn))
    (t
     (when (featurep 'limen-hooks)
