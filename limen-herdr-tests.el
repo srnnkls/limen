@@ -144,7 +144,11 @@
   (should (equal (limen-herdr--name-answer
                   "{\"structured_output\":{\"name\":\"Conduct.ai Competitive Analysis\"}}")
                  "Conduct.ai Competitive Analysis"))
+  (should (equal (limen-herdr--name-answer
+                  "{\"structured_output\":{\"name\":\"s-M Prompt Quote Style\"}}")
+                 "s-M Prompt Quote Style"))
   (dolist (output '("{\"structured_output\":{\"name\":\"limen-workon-scope\"}}"
+                    "{\"structured_output\":{\"name\":\"s-m prompt quote style\"}}"
                     "{\"structured_output\":{\"name\":\"Limen  Workon\"}}"
                     "{\"structured_output\":{\"name\":\"Limen: Workon\"}}"
                     "{\"structured_output\":{\"name\":\"Workon\\nScope\"}}"

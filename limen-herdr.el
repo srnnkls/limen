@@ -935,7 +935,8 @@ OUTPUT is the JSON claude prints, with the name under `structured_output'."
                     (alist-get 'name (alist-get 'structured_output answer))))
          (title (string-trim (if (stringp name) name "")))
          (case-fold-search nil))
-    (when (string-match-p "\\`[[:upper:][:digit:]][[:alnum:].&+'/-]*\\(?: [[:alnum:].&+'/-]+\\)\\{0,4\\}\\'" title)
+    (when (and (string-match-p "\\`[[:alnum:]][[:alnum:].&+'/-]*\\(?: [[:alnum:].&+'/-]+\\)\\{0,4\\}\\'" title)
+               (string-match-p "\\(?:\\`\\| \\)[[:upper:][:digit:]]" title))
       (and (<= (length title) limen-herdr--name-max-chars) title))))
 
 (defconst limen-herdr--title-minor-words
