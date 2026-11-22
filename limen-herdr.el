@@ -630,13 +630,26 @@ it has."
       context
     (append context (limen-herdr--point-state context))))
 
+(defconst limen-herdr--position-fields
+  '(line column end_line end_column point_line point_column)
+  "The fields of a context that place it by line and column.")
+
 (defun limen-herdr--send-context-snapshot (session)
   "Return point context for SESSION with a current-line fallback.
 File buffers and Dired report as explicit context; other buffers report
 their name, mode, and text at point.  Sending is the user's own choice,
 so a buffer outside the project of SESSION reports the same way.  A
 region the user selected is marked `selected', where the line taken in
-its place is not."
+its place is not.  A terminal's context has no lines: its screen moves
+on as soon as the prompt lands in it."
+  (let ((context (limen-herdr--send-context-at-point session)))
+    (if (limen--terminal-buffer-p (current-buffer))
+        (seq-remove (lambda (field) (memq (car field) limen-herdr--position-fields))
+                    context)
+      context)))
+
+(defun limen-herdr--send-context-at-point (session)
+  "Return point context for SESSION, placed by line and column."
   (let ((virtual (and (not (derived-mode-p 'dired-mode))
                       (not buffer-file-name)
                       (not (string-prefix-p " " (buffer-name))))))
