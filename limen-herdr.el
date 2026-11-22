@@ -37,6 +37,7 @@
 (declare-function herdr-api-agent-list "ext:herdr-api" ())
 (declare-function herdr--entry-server "ext:herdr" (entry))
 (declare-function herdr-agent-rename "ext:herdr-agent" (target title))
+(declare-function herdr-agent-branch-of "ext:herdr-agent" (entry))
 (declare-function herdr-agent-name-slug "ext:herdr-agent" (string))
 (declare-function herdr-agent--available-name "ext:herdr-agent" (name server-key))
 (declare-function limen-hooks-subscribe "limen-hooks"
@@ -761,7 +762,8 @@ Write one label:
 - Name the session's main task, which stays its name while the work wanders. That is the first request the user pursues: usually the opening request, which the terminal title, when there is one, summarizes, so tighten the title rather than replace it with something vaguer. An opening request the user drops for an unrelated one, such as a stray fragment nobody answers, is no task, and the title summarizing it is stale: name the request that follows it instead. The recent turns only clarify that task; a side question, follow-up or routine step in them, such as commit, push or rerun, never renames the session.
 - The user's words say what the session is about; the assistant's say how it went.
 - Leave out the repository and harness names, shown beside the label, and filler words: Fix, Feat, Add, Update, Agent, Task, Session, Work, Issue, Analysis.
-- The label must differ from every name taken; add the detail that tells them apart."
+- The label must differ from every name taken; add the detail that tells them apart.
+- A session branched from another carries a copy of that one's conversation, and branched_from gives its label. The branch's task is what its opening request pursues from the branch on, never the task it inherited: name that, so the label tells the branch from where it came."
           limen-herdr--name-max-chars)
   "What Claude is told to do with the agent it is given.")
 
@@ -832,10 +834,11 @@ A session carries far more tool traffic than talk.")
                 ((equal role "user") (concat (substring text 0 limit) "…"))
                 (t (concat "…" (substring text (- (length text) limit))))))))
 
-(defun limen-herdr--recent-messages (session-id)
+(defun limen-herdr--recent-messages (session-id &optional count)
   "Return the last turns memex holds for SESSION-ID as messages, oldest first.
 Each turn gives what the user asked and what the assistant answered, as
-conses of the role and its text."
+conses of the role and its text.  COUNT turns are read, by default
+`limen-herdr--name-turns'."
   (when-let* (((stringp session-id))
               (total (seq-some (lambda (line) (alist-get 'total line))
                                (limen-herdr--memex "session" session-id "--full"
@@ -864,7 +867,7 @@ conses of the role and its text."
                                                                        said))))
                                     (limen-herdr--side role texts)))
                                 '("user" "assistant")))))
-              (reverse (seq-take turns limen-herdr--name-turns))))))
+              (reverse (seq-take turns (or count limen-herdr--name-turns)))))))
 
 (defconst limen-herdr--name-opening-records 40
   "How many of a session's first records are searched for its opening request.")
@@ -903,20 +906,43 @@ Each goes by its name's title, or the title its terminal shows."
   (when (and text (not (string-blank-p text)))
     (format "<%s>\n%s\n</%s>\n\n" tag (string-trim text) tag)))
 
+(defvar limen-herdr--turns (make-hash-table :test #'equal)
+  "Turns each agent has finished, keyed by server and pane.
+They count from the first prompt that asks something; an agent no prompt
+has asked anything of yet has no entry.")
+
+(defvar limen-herdr--openings (make-hash-table :test #'equal)
+  "The first prompt that asked each agent something, keyed by server and pane.")
+
+(defun limen-herdr--branch-of (entry)
+  "Return the label of the agent ENTRY branches from, while it is unnamed."
+  (and (fboundp 'herdr-agent-branch-of) (herdr-agent-branch-of entry)))
+
 (defun limen-herdr--name-description (entry)
   "Return the description of Herdr agent ENTRY Claude names it from, or nil.
 Each part is fenced in a tag of its own and the request to name the
 agent comes last, so that what the agent was told is never taken for
 what Claude is asked.  An agent with neither a terminal title nor a
-conversation has nothing to be named after."
-  (let* ((title (alist-get 'terminal_title_stripped entry))
-         (title (and (stringp title)
+conversation has nothing to be named after.  A branch is described from
+the first prompt it was asked on: its title and the turns before it are
+the session it was branched from."
+  (let* ((parent (limen-herdr--branch-of entry))
+         (key (and parent (cons (herdr--entry-server entry) (alist-get 'pane_id entry))))
+         (title (alist-get 'terminal_title_stripped entry))
+         (title (and (not parent)
+                     (stringp title)
                      (not (limen-herdr--generic-label-p title (alist-get 'agent entry)))
                      title))
          (directory (herdr-entry-directory entry))
          (session (alist-get 'value (alist-get 'agent_session entry)))
-         (opening (limen-herdr--opening-request session))
-         (messages (limen-herdr--recent-messages session))
+         (opening (if parent
+                      (gethash key limen-herdr--openings)
+                    (limen-herdr--opening-request session)))
+         (messages (limen-herdr--recent-messages
+                    session (and parent
+                                 (min limen-herdr--name-turns
+                                      (gethash key limen-herdr--turns
+                                               limen-herdr--name-turns)))))
          (others (limen-herdr--other-agents entry)))
     (when (or title opening messages)
       (concat
@@ -930,6 +956,7 @@ conversation has nothing to be named after."
                   "unknown")
                 (or (alist-get 'agent entry) "unknown")
                 (or title "none")))
+       (limen-herdr--tagged "branched_from" parent)
        (limen-herdr--tagged "opening_request" opening)
        (limen-herdr--tagged
         "recent_turns"
@@ -1033,6 +1060,13 @@ keeps the agent under its harness's name while it works."
   :type 'natnum
   :group 'limen-herdr)
 
+(defcustom limen-herdr-branch-name-turns 2
+  "Turns a branch finishes before Claude names it after what it pursues.
+A branch starts under its parent's label, and its first turns say where
+it departs from it."
+  :type 'natnum
+  :group 'limen-herdr)
+
 (defcustom limen-herdr-generic-labels
   '("\\`Claude Code\\'" "\\`Codex\\'" "\\`Agent\\(?: [0-9]+\\)?\\'")
   "Regexps matching the labels an agent wears before anything names it.
@@ -1041,10 +1075,6 @@ An agent labeled with its harness alone counts as well.  Case is ignored."
   :group 'limen-herdr)
 
 (defvar limen-herdr-auto-name-mode)
-
-(defvar limen-herdr--turns (make-hash-table :test #'equal)
-  "Turns counted toward naming each agent, keyed by server and pane.
-An agent no prompt has asked anything of yet has no entry.")
 
 (defun limen-herdr--generic-label-p (label harness)
   "Return non-nil when LABEL says no more than that HARNESS runs."
@@ -1056,8 +1086,10 @@ An agent no prompt has asked anything of yet has no entry.")
                   limen-herdr-generic-labels))))
 
 (defun limen-herdr--generic-p (entry)
-  "Return non-nil when Herdr agent ENTRY goes by a generic label."
-  (limen-herdr--generic-label-p (herdr-entry-label entry) (alist-get 'agent entry)))
+  "Return non-nil when Herdr agent ENTRY goes by a generic label.
+A branch still under its parent's label goes by one."
+  (or (limen-herdr--branch-of entry)
+      (limen-herdr--generic-label-p (herdr-entry-label entry) (alist-get 'agent entry))))
 
 (defun limen-herdr--agent-at (server pane)
   "Return the entry of the agent in PANE on SERVER, or nil."
@@ -1082,10 +1114,14 @@ A taken name gives way to the unique one herdr would take instead."
                  (message "Limen could not name agent %s: %s"
                           pane (error-message-string err))))))))
 
-(defun limen-herdr--auto-name (server pane)
-  "Have Claude name the agent in PANE on SERVER, if it is still generic."
+(defun limen-herdr--auto-name (server pane turns)
+  "Have Claude name the agent in PANE on SERVER, if it is still generic.
+TURNS is how many it has finished; a branch waits for
+`limen-herdr-branch-name-turns' of them."
   (when-let* ((entry (limen-herdr--agent-at server pane))
               ((limen-herdr--generic-p entry))
+              ((not (and (limen-herdr--branch-of entry)
+                         (< turns limen-herdr-branch-name-turns))))
               (description (limen-herdr--name-description entry)))
     (limen-herdr--start-naming
      description (lambda (title)
@@ -1103,15 +1139,16 @@ the context a prompt carries."
     (pcase (alist-get 'hook_event_name payload)
       ("UserPromptSubmit"
        (let ((prompt (alist-get 'prompt payload)))
-         (when (and (stringp prompt) (not (string-blank-p prompt)))
-           (puthash key (gethash key limen-herdr--turns 0) limen-herdr--turns))))
+         (when (and (stringp prompt) (not (string-blank-p prompt))
+                    (not (gethash key limen-herdr--turns)))
+           (puthash key prompt limen-herdr--openings)
+           (puthash key 0 limen-herdr--turns))))
       ("Stop"
        (when-let* ((counted (gethash key limen-herdr--turns)))
          (let ((turns (1+ counted)))
-           (if (< turns limen-herdr-auto-name-turns)
-               (puthash key turns limen-herdr--turns)
-             (puthash key 0 limen-herdr--turns)
-             (run-with-timer 0 nil #'limen-herdr--auto-name server pane)))))))
+           (puthash key turns limen-herdr--turns)
+           (when (zerop (% turns (max 1 limen-herdr-auto-name-turns)))
+             (run-with-timer 0 nil #'limen-herdr--auto-name server pane turns)))))))
   nil)
 
 ;;;###autoload
@@ -1120,7 +1157,9 @@ the context a prompt carries."
 An agent labeled with its harness, its harness's default title or
 herdr's placeholder is named by Claude, as `limen-herdr-agent-name'
 names one, every `limen-herdr-auto-name-turns' turns until it has a
-name, counting from its first prompt that asks something.  Enabling
+name, counting from its first prompt that asks something.  A branch
+still under its parent's label is named once it has finished
+`limen-herdr-branch-name-turns' turns, after what it pursues since.  Enabling
 subscribes the UserPromptSubmit and Stop hooks; disabling unsubscribes
 them."
   :global t
@@ -1133,7 +1172,8 @@ them."
    (t
     (when (featurep 'limen-hooks)
       (limen-hooks-unsubscribe "auto-name"))
-    (clrhash limen-herdr--turns))))
+    (clrhash limen-herdr--turns)
+    (clrhash limen-herdr--openings))))
 
 (defun limen-herdr--adapter (session phase &optional context)
   "Apply Limen adapter PHASE to Herdr SESSION using CONTEXT."
