@@ -13,7 +13,6 @@
 (require 'subr-x)
 (require 'seq)
 (require 'limen-provider)
-(require 'limen-transcript)
 
 (defface limen-message-recap
   '((t :inherit default))
@@ -152,12 +151,11 @@ glyph is raised to stay centred on its line."
 (declare-function cera-set-pane-text "ext:cera" (pane text))
 (declare-function cera-cancel "ext:cera" ())
 (declare-function cera-origin-buffer "ext:cera" ())
-(declare-function limen-usage-of-answer "limen-usage" (answer))
-(declare-function limen-model-effort "limen-model" (file &optional provider))
-(declare-function limen-model-label "limen-model" (model effort))
-(declare-function limen-model-report "limen-model" (server pane model))
-(declare-function limen-usage-format "limen-usage" (held total))
+(declare-function limen-model-report "limen-model" (server pane model &optional effort))
 (declare-function limen-usage-window "limen-usage" (model))
+(declare-function herdr-usage "ext:herdr-usage" (entry))
+(declare-function herdr-usage-count "ext:herdr-usage" (tokens))
+(declare-function herdr-usage-figure "ext:herdr-usage" (context))
 (declare-function herdr-agent-prompt "ext:herdr-agent" (target text))
 (declare-function herdr-agent-run "ext:herdr-agent" (target text))
 (declare-function herdr--entry-for-target "ext:herdr-agent" (target))
@@ -549,35 +547,23 @@ it; raising it by half of that, measured in its own height, centres it."
     (when (and (floatp height) (< 0 height 1))
       `(raise ,(/ (- 1.0 height) (* 2 height))))))
 
-(defun limen-message--answer (state)
-  "Return what STATE's agent last answered with, and the effort it runs at.
-The answer is an alist as `limen-transcript-answer' gives one, with
-`effort' added.  A model or effort picked in the composer stands in for
-the one the transcript names."
-  (let* ((agent (limen-message--agent state))
-         (provider (nth 0 agent))
-         (file (and agent
-                    (limen-transcript-file provider
-                                           (alist-get 'value (nth 1 agent))
-                                           (nth 2 agent))))
-         (answer (and file (limen-transcript-answer file provider)))
-         (effort (or (limen-message--state-effort state)
-                     (and file (require 'limen-model nil t)
-                          (limen-model-effort file provider)))))
-    (when-let* ((picked (limen-message--state-model state)))
-      (setq answer (cons (cons 'model picked) answer)))
-    (cons (cons 'effort effort) answer)))
-
-(defun limen-message--model-label (answer)
-  "Return ANSWER's model with the effort it runs at, or nil without a model."
-  (let ((model (alist-get 'model answer)))
-    (when (and (stringp model) (not (string-empty-p model)))
-      (if (require 'limen-model nil t)
-          (limen-model-label model (alist-get 'effort answer))
-        model))))
+(defun limen-message--usage (state)
+  "Return the model, effort and context STATE's agent runs on, as an alist.
+Herdr answers it as `herdr-usage' does for every reader; a model or
+effort picked in the composer stands in for the one answered with."
+  (let ((usage (when-let* (((require 'herdr-usage nil t))
+                           ((fboundp 'herdr--entry-for-target))
+                           (entry (herdr--entry-for-target
+                                   (limen-message--state-target state))))
+                 (herdr-usage entry))))
+    (dolist (picked `((model . ,(limen-message--state-model state))
+                      (effort . ,(limen-message--state-effort state))))
+      (when (cdr picked)
+        (setf (alist-get (car picked) usage) (cdr picked))))
+    usage))
 
 (defun limen-message--report-model (state)
-  "Report STATE's agent's model and effort to its Herdr pane.
+  "Report STATE's agent's model and effort to Herdr.
 The dashboard's model column reads what the status line does, the
 moment a pick changes it."
   (when-let* (((require 'limen-model nil t))
@@ -585,8 +571,9 @@ moment a pick changes it."
               (target (limen-message--state-target state))
               (entry (herdr--entry-for-target target))
               (pane (alist-get 'pane_id entry))
-              (label (limen-message--model-label (limen-message--answer state))))
-    (limen-model-report (car target) pane label)))
+              (usage (limen-message--usage state))
+              (model (alist-get 'model usage)))
+    (limen-model-report (car target) pane model (alist-get 'effort usage))))
 
 (defun limen-message--annotations-p (state)
   "Return non-nil when STATE's message can carry scholia annotations."
@@ -619,26 +606,24 @@ is named in front.  The annotations the message carries come last."
 
 (defun limen-message--agent-status (state)
   "Return the model, effort and context window STATE's agent runs on, or nil."
-  (let ((answer (limen-message--answer state)))
-    (let* ((model (limen-message--model-label (cons '(effort) answer)))
-           (effort (and model (alist-get 'effort answer)))
-           (usage (and answer (require 'limen-usage nil t)
-                       (limen-usage-of-answer answer)))
-           (elsewhere (limen-message--elsewhere state))
-           (parts (delq nil
-                        (list (and elsewhere
-                                   (limen-message--status-part 'workspace (car elsewhere)))
-                              (and elsewhere
-                                   (limen-message--status-part 'pane (cdr elsewhere)))
-                              (and model
-                                   (limen-message--status-part 'model model))
-                              (and effort
-                                   (limen-message--status-part 'effort effort))
-                              (and usage
-                                   (limen-message--status-part
-                                    'context
-                                    (limen-usage-format (car usage) (cdr usage))))))))
-      (and parts (string-join parts "  ")))))
+  (let* ((usage (limen-message--usage state))
+         (model (alist-get 'model usage))
+         (effort (and model (alist-get 'effort usage)))
+         (context (alist-get 'context usage))
+         (elsewhere (limen-message--elsewhere state))
+         (parts (delq nil
+                      (list (and elsewhere
+                                 (limen-message--status-part 'workspace (car elsewhere)))
+                            (and elsewhere
+                                 (limen-message--status-part 'pane (cdr elsewhere)))
+                            (and model
+                                 (limen-message--status-part 'model model))
+                            (and effort
+                                 (limen-message--status-part 'effort effort))
+                            (and context
+                                 (limen-message--status-part
+                                  'context (herdr-usage-figure context)))))))
+    (and parts (string-join parts "  "))))
 
 (defun limen-message--show-status (state)
   "Draw STATE's status line."
@@ -657,7 +642,8 @@ is named in front.  The annotations the message carries come last."
             (annotation-function
              . ,(lambda (model)
                   (when-let* (((require 'limen-usage nil t))
-                              (window (limen-usage-window model)))
+                              ((require 'herdr-usage nil t))
+                              (window (herdr-usage-count (limen-usage-window model))))
                     (concat (make-string (- (+ width 2) (string-width model)) ?\s)
                             (propertize window 'face 'completions-annotations))))))
         (complete-with-action action models string predicate)))))

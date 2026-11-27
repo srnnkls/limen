@@ -4,7 +4,8 @@
 (require 'ert)
 (require 'limen-usage)
 
-(defvar herdr-status-context-token)
+(defvar herdr-usage-context-token)
+(defvar herdr-usage-functions)
 
 (defvar herdr-socket-path)
 
@@ -133,35 +134,54 @@ A SIDECHAIN line is marked as a subagent's."
           (should-not (limen-usage-of-transcript file 'pi)))
       (delete-file file))))
 
-(ert-deftest limen-usage-shortens-the-figure-to-a-column ()
-  (should (equal (limen-usage-format 135600 200000) "136k/200k"))
-  (should (equal (limen-usage-format 1000 1000000) "1k/1M"))
-  (should (equal (limen-usage-format 1240000 1000000) "1.2M/1M"))
-  (should (equal (limen-usage-format 940 200000) "940/200k")))
-
 (ert-deftest limen-usage-reports-to-the-pane-the-event-came-from ()
+  (skip-unless (require 'herdr-usage nil t))
   (let ((limen-usage-token "context")
         (limen-usage-source "limen")
+        (limen-usage--panes (make-hash-table :test #'equal))
         calls)
     (cl-letf (((symbol-function 'herdr-api-pane-report-metadata)
                (lambda (pane source &rest arguments)
                  (push (list pane source herdr-socket-path
                              (plist-get arguments :tokens))
-                       calls))))
-      (limen-usage-report "/tmp/alpha.sock" "%1" "136k/200k")
+                       calls)))
+              ((symbol-function 'limen-herdr-pane-key) #'cons))
+      (should (equal (limen-usage-report "/tmp/alpha.sock" "%1" '(135600 . 200000))
+                     '(135600 . 200000)))
       (should (equal calls
                      '(("%1" "limen" "/tmp/alpha.sock"
-                        ((context . "136k/200k")))))))))
+                        ((context . "136k/200k"))))))
+      (should (equal (gethash '("/tmp/alpha.sock" . "%1") limen-usage--panes)
+                     '(135600 . 200000))))))
+
+(ert-deftest limen-usage-answers-herdr-with-what-it-last-counted ()
+  (let ((limen-usage--panes (make-hash-table :test #'equal)))
+    (puthash '("/tmp/alpha.sock" . "%1") '(188000 . 1000000) limen-usage--panes)
+    (cl-letf (((symbol-function 'limen-herdr-entry-pane-key)
+               (lambda (entry) (cons "/tmp/alpha.sock" (alist-get 'pane_id entry)))))
+      (should (equal (limen-usage--answer '((pane_id . "%1")))
+                     '((context . (188000 . 1000000)))))
+      (should-not (limen-usage--answer '((pane_id . "%2")))))))
+
+(ert-deftest limen-usage-mode-answers-herdr-while-on ()
+  (let ((herdr-usage-functions nil)
+        (limen-usage-mode nil))
+    (cl-letf (((symbol-function 'limen-hooks-subscribe) #'ignore)
+              ((symbol-function 'limen-hooks-unsubscribe) #'ignore))
+      (limen-usage-mode 1)
+      (should (memq #'limen-usage--answer herdr-usage-functions))
+      (limen-usage-mode -1)
+      (should-not (memq #'limen-usage--answer herdr-usage-functions)))))
 
 (ert-deftest limen-usage-takes-the-count-an-event-carries ()
   (should (equal (limen-usage-of '((hook_event_name . "PostModelSwitch")
                                    (to_model . "claude-opus-5[1m]")
                                    (context_tokens . 535684)))
-                 "536k/1M"))
+                 '(535684 . 1000000)))
   (should (equal (limen-usage-of '((hook_event_name . "SessionStart")
                                    (model . "claude-opus-5")
                                    (context_tokens . 135600)))
-                 "136k/200k"))
+                 '(135600 . 200000)))
   (should-not (limen-usage-of '((hook_event_name . "SessionStart")
                                 (context_tokens . 0))))
   (should-not (limen-usage-of '((hook_event_name . "Stop")))))
@@ -179,7 +199,7 @@ A SIDECHAIN line is marked as a subagent's."
        nil nil)
       (should (equal scheduled
                      '((limen-usage-report
-                        "/tmp/alpha.sock" "%1" "136k/200k"))))
+                        "/tmp/alpha.sock" "%1" (135600 . 200000)))))
       (setq scheduled nil)
       (limen-usage--report-event
        "claude"
@@ -202,7 +222,7 @@ A SIDECHAIN line is marked as a subagent's."
                    nil nil))
       (should (equal scheduled
                      '((0 nil limen-usage--report
-                          ("/tmp/alpha.sock" "%1" "/tmp/a.jsonl" claude)))))
+                          ("/tmp/alpha.sock" "%1" "/tmp/a.jsonl" claude nil nil)))))
       (setq scheduled nil)
       (limen-usage--report-event
        "claude"
@@ -217,11 +237,11 @@ A SIDECHAIN line is marked as a subagent's."
   (should (equal (limen-usage-of '((hook_event_name . "Stop")
                                    (context_tokens . 48135)
                                    (context_window . 258400)))
-                 "48k/258k"))
+                 '(48135 . 258400)))
   (should (equal (limen-usage-of '((hook_event_name . "Stop")
                                    (context_tokens . 48135)
                                    (context_window . 400)))
-                 "48k/200k")))
+                 '(48135 . 200000))))
 
 (ert-deftest limen-usage-reads-a-transcript-on-the-window-its-status-line-named ()
   (let ((limen-usage--session-windows (make-hash-table :test #'equal))
@@ -248,7 +268,30 @@ A SIDECHAIN line is marked as a subagent's."
            nil nil)
           (should (equal (mapcar #'last scheduled) '((1000000) (1000000))))
           (dolist (call scheduled) (apply (car call) (cdr call)))
-          (should (equal reported '("188k/1M" "188k/1M"))))
+          (should (equal reported '((188000 . 1000000) (188000 . 1000000)))))
+      (delete-file file))))
+
+(ert-deftest limen-usage-reads-back-the-window-a-pane-carries-for-its-session ()
+  (skip-unless (require 'herdr-usage nil t))
+  (let ((limen-usage--session-windows (make-hash-table :test #'equal))
+        (file (limen-usage-tests--transcript
+               (list (limen-usage-tests--answer "claude-opus-5-5" 150000))))
+        (pane '((pane_id . "%1")
+                (agent_session . ((kind . "id") (value . "s")))
+                (tokens . ((context . "120k/1M")))))
+        reported)
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdr-api-pane-get)
+                   (lambda (_pane) `((type . "pane") (pane . ,pane))))
+                  ((symbol-function 'limen-usage-report)
+                   (lambda (_server _pane usage) (push usage reported))))
+          (limen-usage--report "/tmp/alpha.sock" "%1" file 'claude "s" nil)
+          (should (equal reported '((150000 . 1000000))))
+          (should (equal (gethash "s" limen-usage--session-windows) 1000000))
+          (setq reported nil)
+          (limen-usage--report "/tmp/alpha.sock" "%1" file 'claude "other" nil)
+          (should (equal reported '((150000 . 200000))))
+          (should-not (gethash "other" limen-usage--session-windows)))
       (delete-file file))))
 
 (ert-deftest limen-usage-passes-over-an-agent-already-counted ()
@@ -277,9 +320,9 @@ A SIDECHAIN line is marked as a subagent's."
 
 (ert-deftest limen-usage-takes-the-token-name-from-whatever-reads-it ()
   (let ((limen-usage-token nil))
-    (let ((herdr-status-context-token "window"))
+    (let ((herdr-usage-context-token "window"))
       (should (equal (limen-usage-token) "window")))
     (should (equal (limen-usage-token) "context")))
   (let ((limen-usage-token "held")
-        (herdr-status-context-token "window"))
+        (herdr-usage-context-token "window"))
     (should (equal (limen-usage-token) "held"))))

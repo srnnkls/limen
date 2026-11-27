@@ -275,7 +275,7 @@ and `limen-inbox-option-section-map`, whose parent is the question map.
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `limen-model-token` | string or nil | `nil` | metadata token; nil follows `herdr-status-model-token` |
+| `limen-model-token` | string or nil | `nil` | metadata token; nil follows `herdr-usage-model-token` |
 | `limen-model-source` | string | `"limen"` | metadata source |
 | `limen-model-prefer` | `display-name` or `id` | `display-name` | which spelling of the model is reported |
 | `limen-model-provider-events` | alist of provider to event specs | `PostModelSwitch` and `Stop` for `claude`, `pi`, `omp` | further events a model is read from |
@@ -289,7 +289,7 @@ and `limen-inbox-option-section-map`, whose parent is the question map.
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `limen-usage-token` | string or nil | `nil` | metadata token; nil follows `herdr-status-context-token` |
+| `limen-usage-token` | string or nil | `nil` | metadata token; nil follows `herdr-usage-context-token` |
 | `limen-usage-source` | string | `"limen"` | metadata source |
 | `limen-usage-limit` | integer | `200000` | context window of a model no `limen-usage-limits` entry matches |
 | `limen-usage-limits` | alist of regexp to integer | `(("\\[1m\\]" . 1000000))` | context windows by model name |

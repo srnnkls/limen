@@ -11,11 +11,12 @@
 
 ;;; Commentary:
 
-;; Reports the part of its context window an agent is holding to its
-;; Herdr pane, as the metadata token `herdr-status' draws its context
-;; column from.  A hook event carrying a count of its own is taken as it
-;; stands; the end of a turn carries none, and the count is read from the
-;; transcript the event names, on the terms its provider writes.
+;; Answers how much of its context window an agent is holding wherever
+;; Herdr reads an agent's usage, and reports the same figure to the
+;; agent's pane as its metadata token.  A hook event carrying a count of
+;; its own is taken as it stands; the end of a turn carries none, and the
+;; count is read from the transcript the event names, on the terms its
+;; provider writes.
 
 ;;; Code:
 
@@ -27,9 +28,13 @@
 
 (declare-function herdr-api-pane-report-metadata "ext:herdr-api"
                   (pane-id source &rest arguments))
+(declare-function herdr-api-pane-get "ext:herdr-api" (pane-id))
+(declare-function herdr-usage-figure "ext:herdr-usage" (context))
+(declare-function herdr-usage-reported "ext:herdr-usage" (entry))
 
 (defvar herdr-socket-path)
-(defvar herdr-status-context-token)
+(defvar herdr-usage-context-token)
+(defvar herdr-usage-functions)
 
 (defgroup limen-usage nil
   "Report how much of its context window an agent holds to Herdr."
@@ -38,8 +43,8 @@
 
 (defcustom limen-usage-token nil
   "Metadata token the context window figure is reported under.
-Nil takes the name from the dashboard that reads it,
-`herdr-status-context-token', so the two cannot drift apart; a string
+Nil takes the name from Herdr, which reads it,
+`herdr-usage-context-token', so the two cannot drift apart; a string
 names the token outright, for a reader of Limen's own."
   :type '(choice (const :tag "Whatever reads it" nil) string)
   :group 'limen-usage)
@@ -47,7 +52,7 @@ names the token outright, for a reader of Limen's own."
 (defun limen-usage-token ()
   "Return the metadata token the context window is reported under."
   (or limen-usage-token
-      (bound-and-true-p herdr-status-context-token)
+      (bound-and-true-p herdr-usage-context-token)
       "context"))
 
 (defcustom limen-usage-source "limen"
@@ -95,6 +100,10 @@ Limen."
 Claude names its window only to a status line, never in a transcript or
 the hook event ending a turn.")
 
+(defvar limen-usage--panes (make-hash-table :test #'equal)
+  "The context each pane last held, keyed by `limen-herdr-pane-key'.
+A cons of the tokens held and the window they count against.")
+
 (defun limen-usage--limit (model held)
   "Return the context window MODEL answers on, wide enough for HELD tokens."
   (let ((named (or (and (stringp model)
@@ -109,8 +118,8 @@ the hook event ending a turn.")
           (apply #'max named limen-usage-windows)))))
 
 (defun limen-usage-window (model)
-  "Return the context window MODEL answers on, as the figure a column carries."
-  (limen-usage--round (limen-usage--limit model 0)))
+  "Return the context window MODEL answers on, in tokens."
+  (limen-usage--limit model 0))
 
 (defun limen-usage-of-transcript (file &optional provider)
   "Return the held and total context of FILE's last answer, or nil.
@@ -130,33 +139,30 @@ ANSWER is what `limen-transcript-answer' read."
                      window
                    (limen-usage--limit (alist-get 'model answer) held))))))
 
-(defun limen-usage--round (tokens)
-  "Return TOKENS as a figure short enough for a column."
-  (cond
-   ((>= tokens 1000000)
-    (let ((millions (/ tokens 1000000.0)))
-      (if (< (abs (- millions (round millions))) 0.05)
-          (format "%dM" (round millions))
-        (format "%.1fM" millions))))
-   ((>= tokens 1000) (format "%dk" (round (/ tokens 1000.0))))
-   (t (number-to-string tokens))))
-
-(defun limen-usage-format (held total)
-  "Return HELD of TOTAL context as the figure the column carries."
-  (format "%s/%s" (limen-usage--round held) (limen-usage--round total)))
-
 (defun limen-usage-report (server pane usage)
   "Report USAGE as PANE's context window on the Herdr SERVER.
-Returns the figure on success.  A server that cannot be reached is not
-worth interrupting a hook over, so the report is dropped instead."
+USAGE is a cons of the tokens held and the window they count against.
+Herdr asks Limen for it from then on, and the pane carries it as a
+metadata token for a reader outside Emacs.  Returns USAGE on success.
+A server that cannot be reached is not worth interrupting a hook over,
+so the report is dropped instead."
   (when (and server pane usage)
     (condition-case nil
         (let ((herdr-socket-path server))
+          (require 'herdr-usage)
+          (puthash (limen-herdr-pane-key server pane) usage limen-usage--panes)
           (herdr-api-pane-report-metadata
            pane limen-usage-source
-           :tokens (list (cons (intern (limen-usage-token)) usage)))
+           :tokens (list (cons (intern (limen-usage-token))
+                               (herdr-usage-figure usage))))
           usage)
       (error nil))))
+
+(defun limen-usage--answer (entry)
+  "Return the context Herdr agent ENTRY holds as Limen last counted it, or nil.
+Answers `herdr-usage-functions'."
+  (when-let* ((usage (gethash (limen-herdr-entry-pane-key entry) limen-usage--panes)))
+    (list (cons 'context usage))))
 
 (defun limen-usage-of (payload)
   "Return the context PAYLOAD counts for itself, or nil.
@@ -168,11 +174,9 @@ naming the window it counts against is taken at its word."
               ((numberp held))
               ((> held 0)))
     (let ((window (alist-get 'context_window payload)))
-      (limen-usage-format held
-                          (if (and (numberp window) (>= window held))
-                              window
-                            (limen-usage--limit (limen-usage--model payload)
-                                                held))))))
+      (cons held (if (and (numberp window) (>= window held))
+                     window
+                   (limen-usage--limit (limen-usage--model payload) held))))))
 
 (defun limen-usage--model (payload)
   "Return the model PAYLOAD's count was reached on, or nil.
@@ -206,33 +210,54 @@ way `limen-model' leaves its own."
         (when-let* (((or (limen-usage--asked-for-p provider payload)
                          (numberp (alist-get 'context_window payload))))
                     (transcript (alist-get 'transcript_path payload)))
-          (apply #'run-at-time 0 nil #'limen-usage--report server pane transcript
-                 (intern provider) (and window (list window)))))))
+          (run-at-time 0 nil #'limen-usage--report server pane transcript
+                       (intern provider) (limen-usage--session payload) window)))))
   nil)
+
+(defun limen-usage--session (payload)
+  "Return the session id PAYLOAD names, or nil."
+  (let ((session (alist-get 'session_id payload)))
+    (and (stringp session) (not (string-empty-p session)) session)))
 
 (defun limen-usage--session-window (payload)
   "Return the context window PAYLOAD's session counts against, or nil.
 A window PAYLOAD names is remembered for its session, whose later events
 may name none."
-  (let ((session (alist-get 'session_id payload))
+  (let ((session (limen-usage--session payload))
         (window (alist-get 'context_window payload)))
     (cond
-     ((not (and (stringp session) (not (string-empty-p session))))
-      (and (numberp window) window))
+     ((not session) (and (numberp window) window))
      ((numberp window) (puthash session window limen-usage--session-windows))
      (t (gethash session limen-usage--session-windows)))))
 
-(defun limen-usage--report (server pane transcript provider &optional window)
+(defun limen-usage--report (server pane transcript provider &optional session window)
   "Report what PROVIDER's TRANSCRIPT holds as PANE's context window on SERVER.
-WINDOW is the window the session counts against, for a transcript that
-names none."
-  (when-let* ((answer (limen-transcript-answer transcript provider))
-              (latest (limen-usage-of-answer
-                       (if (and window (not (alist-get 'window answer)))
-                           (cons (cons 'window window) answer)
-                         answer))))
-    (limen-usage-report server pane
-                        (limen-usage-format (car latest) (cdr latest)))))
+WINDOW is the window SESSION counts against, for a transcript that names
+none; without one, the window the pane last carried for SESSION stands."
+  (when-let* ((answer (limen-transcript-answer transcript provider)))
+    (let* ((window (and (not (alist-get 'window answer))
+                        (or window (limen-usage--pane-window server pane session))))
+           (latest (limen-usage-of-answer
+                    (if window (cons (cons 'window window) answer) answer))))
+      (when latest
+        (limen-usage-report server pane latest)))))
+
+(defun limen-usage--pane-window (server pane session)
+  "Return the window SERVER's PANE last carried for SESSION, or nil.
+A session's window is heard once, when its status line names it, and
+forgotten with Emacs; the pane keeps the figure Limen reported, so a pane
+still running SESSION has it read back and remembered."
+  (when session
+    (condition-case nil
+        (let* ((herdr-socket-path server)
+               (entry (progn (require 'herdr-usage)
+                             (alist-get 'pane (herdr-api-pane-get pane))))
+               (window (and (equal (alist-get 'value (alist-get 'agent_session entry))
+                                   session)
+                            (cdr (alist-get 'context (herdr-usage-reported entry))))))
+          (when window
+            (puthash session window limen-usage--session-windows)))
+      (error nil))))
 
 (declare-function limen-herdr-agents "limen-herdr" ())
 (declare-function herdr-entry-directory "ext:herdr" (entry))
@@ -271,8 +296,7 @@ carrying a count, so running it twice costs one request."
       (unless (limen-usage--reported-p entry)
         (when-let* ((found (limen-usage--agent-answer entry))
                     (usage (limen-usage-of-answer (nth 2 found))))
-          (when (limen-usage-report server (nth 1 found)
-                                    (limen-usage-format (car usage) (cdr usage)))
+          (when (limen-usage-report server (nth 1 found) usage)
             (cl-incf reported)))))
     (when (called-interactively-p 'any)
       (message "Limen reported the context of %d agent%s" reported
@@ -288,16 +312,19 @@ carrying a count, so running it twice costs one request."
                          wanting))))
 ;;;###autoload
 (define-minor-mode limen-usage-mode
-  "Report the context window each agent holds to its Herdr pane.
+  "Answer Herdr with the context window each agent holds.
 Enabling asks for the hook events a fresh count follows, the way
-`limen-hooks-mode' asks for its own; disabling takes them back out."
+`limen-hooks-mode' asks for its own, and answers `herdr-usage-functions';
+disabling takes both back out."
   :global t
   :group 'limen-usage
   (if limen-usage-mode
       (progn
+        (add-hook 'herdr-usage-functions #'limen-usage--answer)
         (add-hook 'herdr-status-refresh-hook #'limen-usage--on-status-refresh)
         (limen-hooks-subscribe "context window" :provider-events limen-usage-provider-events
                                :function #'limen-usage--report-event))
+    (remove-hook 'herdr-usage-functions #'limen-usage--answer)
     (remove-hook 'herdr-status-refresh-hook #'limen-usage--on-status-refresh)
     (limen-hooks-unsubscribe "context window")))
 

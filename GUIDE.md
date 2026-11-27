@@ -648,7 +648,10 @@ The model arrives on the session start and on model switches, and the end of a t
 the reasoning effort from the transcript. `limen-model-prefer` picks the display name or the
 identifier. The context figure is what the next request re-sends against the model's window;
 `limen-usage-limits` maps model names to windows, `limen-usage-limit` covers the rest, and a count
-beyond the window read from the model moves it to the next of `limen-usage-windows`.
+beyond the window read from the model moves it to the next of `limen-usage-windows`. A window the
+harness names, as Claude Code's status line does through linea, stands over all of these; Limen
+remembers it per session, and after Emacs restarts it reads it back from the figure the pane still
+carries.
 
 `limen-activity-mode` fills the updated column with when each agent last worked: the later of its
 last hook and the last record of its transcript. An agent no hook has reached yet is read from the
@@ -659,8 +662,9 @@ transcript its harness keeps, so one started earlier still has a time.
 (limen-activity-mode 1)
 ```
 
-Both report as Herdr pane metadata under the token names the dashboard reads, so the columns
-follow whatever `herdr-status-model-token` and `herdr-status-context-token` say. Agents that
+Both answer `herdr-usage-functions`, so the dashboard and the message field's status line read the
+same figures, and report them as Herdr pane metadata for readers outside Emacs, under whatever
+`herdr-usage-model-token` and `herdr-usage-context-token` say. Agents that
 started before the mode was on get their figures with `M-x limen-model-backfill` and
 `M-x limen-usage-backfill`.
 
@@ -693,7 +697,8 @@ optional panes around that field, all off by default:
 
 `limen-message-context` shows the agent's latest message, read from its memex session and drawn
 as Markdown when lectio is installed. `limen-message-status` adds a line with the model, effort
-and context window, and the agent's workspace when it is not yours. `limen-message-summary` asks
+and context window Herdr reads for the agent, the same the dashboard draws, and the agent's
+workspace when it is not yours. `limen-message-summary` asks
 a CLI for a recap of up to five recent turns: the commands in `limen-message-backends` are tried
 in order, Codex with `limen-message-codex-model` and Claude with `limen-message-claude-model`. The
 recap sends conversation text to that model, and may cost API usage; tools, reasoning and your

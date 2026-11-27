@@ -744,6 +744,18 @@ an agent is worth nothing without the server it was read from."
                  (condition-case nil (herdr-agents) (error nil))))))
    (condition-case nil (herdr-all-sessions) (error nil))))
 
+(declare-function herdr-server-key "ext:herdr-core" ())
+
+(defun limen-herdr-pane-key (server pane)
+  "Return the key PANE of the Herdr SERVER is known by.
+A hook names its server by socket and a Herdr entry by the identity that
+socket resolves to, so both are resolved to the one key."
+  (cons (let ((herdr-socket-path server)) (herdr-server-key)) pane))
+
+(defun limen-herdr-entry-pane-key (entry)
+  "Return the key the pane of Herdr agent ENTRY is known by."
+  (cons (herdr--entry-server entry) (alist-get 'pane_id entry)))
+
 (defcustom limen-herdr-name-timeout 20
   "Seconds `limen-herdr-agent-name' waits for Claude before deriving a name.
 Claude answers in four to eight seconds, more under load."
