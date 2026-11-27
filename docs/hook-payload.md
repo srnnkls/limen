@@ -107,8 +107,8 @@ Both answer the same payload. `limen-hooks-providers` names every harness Limen 
 
 ## Metadata tokens
 
-`limen-model` and `limen-usage` report to Herdr as pane metadata, and `herdr-status` draws its
-model and context columns from it. The dashboard owns the token names, `herdr-status-model-token`
-and `herdr-status-context-token`, and Limen follows them: `limen-model-token` and
-`limen-usage-token` are nil by default, which means whatever the dashboard reads. Set a string
-only for a reader of your own.
+`limen-model` and `limen-usage` answer `herdr-usage-functions` from what they last counted, which
+every reader of an agent's usage in Emacs goes through, and report the same to Herdr as pane
+metadata for readers outside it. Herdr owns the token names, `herdr-usage-model-token` and
+`herdr-usage-context-token`, and Limen follows them: `limen-model-token` and `limen-usage-token`
+are nil by default, which means whatever Herdr reads. Set a string only for a reader of your own.

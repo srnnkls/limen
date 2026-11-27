@@ -10,10 +10,11 @@
 
 ;;; Commentary:
 
-;; Reports the model an agent answers with to its Herdr pane, as the
-;; metadata token `herdr-status' draws its model column from.  The model
-;; arrives on the provider's own session-start and model-switch hooks,
-;; which `limen-model-mode' asks to have installed.
+;; Answers which model, at which effort, an agent answers with wherever
+;; Herdr reads an agent's usage, and reports the same to the agent's pane
+;; as its metadata token.  The model arrives on the provider's own
+;; session-start and model-switch hooks, which `limen-model-mode' asks to
+;; have installed.
 
 ;;; Code:
 
@@ -27,7 +28,8 @@
                   (pane-id source &rest arguments))
 
 (defvar herdr-socket-path)
-(defvar herdr-status-model-token)
+(defvar herdr-usage-model-token)
+(defvar herdr-usage-functions)
 (declare-function herdr-status-request-refresh "ext:herdr-status" ())
 
 (defgroup limen-model nil
@@ -37,8 +39,8 @@
 
 (defcustom limen-model-token nil
   "Metadata token the model is reported under.
-Nil takes the name from the dashboard that reads it,
-`herdr-status-model-token', so the two cannot drift apart; a string
+Nil takes the name from Herdr, which reads it,
+`herdr-usage-model-token', so the two cannot drift apart; a string
 names the token outright, for a reader of Limen's own."
   :type '(choice (const :tag "Whatever reads it" nil) string)
   :group 'limen-model)
@@ -46,7 +48,7 @@ names the token outright, for a reader of Limen's own."
 (defun limen-model-token ()
   "Return the metadata token the model is reported under."
   (or limen-model-token
-      (bound-and-true-p herdr-status-model-token)
+      (bound-and-true-p herdr-usage-model-token)
       "model"))
 
 (defcustom limen-model-source "limen"
@@ -105,21 +107,38 @@ the session start as sometimes leaving it out."
               (key (cdr (assoc event limen-model--payload-keys))))
     (limen-model--name (alist-get key payload))))
 
-(defun limen-model-report (server pane model)
-  "Report MODEL as PANE's model on the Herdr SERVER.
-Returns the model on success, and has a live dashboard redraw it.  A
-server that cannot be reached is not worth interrupting a hook over, so
-the report is dropped instead."
+(defvar limen-model--panes (make-hash-table :test #'equal)
+  "The model and effort each pane last answered with.
+Keyed by `limen-herdr-pane-key', each an alist as `herdr-usage-functions'
+answer one.")
+
+(defun limen-model-report (server pane model &optional effort)
+  "Report MODEL, answered at EFFORT, as PANE's model on the Herdr SERVER.
+Herdr asks Limen for it from then on, and the pane carries it as a
+metadata token for a reader outside Emacs.  Returns the label reported
+on success, and has a live dashboard redraw it.  A server that cannot be
+reached is not worth interrupting a hook over, so the report is dropped
+instead."
   (when (and server pane model)
     (condition-case nil
-        (let ((herdr-socket-path server))
+        (let ((herdr-socket-path server)
+              (effort (and (stringp effort) (not (string-empty-p effort)) effort))
+              (label (limen-model-label model effort)))
+          (puthash (limen-herdr-pane-key server pane)
+                   (cons (cons 'model model) (and effort (list (cons 'effort effort))))
+                   limen-model--panes)
           (herdr-api-pane-report-metadata
            pane limen-model-source
-           :tokens (list (cons (intern (limen-model-token)) model)))
+           :tokens (list (cons (intern (limen-model-token)) label)))
           (when (fboundp 'herdr-status-request-refresh)
             (herdr-status-request-refresh))
-          model)
+          label)
       (error nil))))
+
+(defun limen-model--answer (entry)
+  "Return the model and effort Herdr agent ENTRY last answered with, or nil.
+Answers `herdr-usage-functions'."
+  (gethash (limen-herdr-entry-pane-key entry) limen-model--panes))
 
 (defun limen-model-of-transcript (file &optional provider)
   "Return the model the last answer in FILE was given, or nil.
@@ -163,11 +182,9 @@ at the one its provider's settings start a session on."
                                                &optional effort)
   "Report MODEL with its EFFORT to PANE on SERVER.
 Without EFFORT, the one PROVIDER's TRANSCRIPT runs at is reported."
-  (limen-model-report server pane
-                      (limen-model-label
-                       model (or effort
-                                 (and transcript
-                                      (limen-model-effort transcript provider))))))
+  (limen-model-report server pane model
+                      (or effort
+                          (and transcript (limen-model-effort transcript provider)))))
 
 (defun limen-model--report-transcript (server pane transcript provider)
   "Report the model PROVIDER's TRANSCRIPT last answered with to PANE on SERVER."
@@ -256,16 +273,19 @@ over an agent already carrying one."
                          wanting))))
 ;;;###autoload
 (define-minor-mode limen-model-mode
-  "Report the model each agent answers with to its Herdr pane.
+  "Answer Herdr with the model and effort each agent answers with.
 Enabling asks for the hook events the model arrives on, the way
-`limen-hooks-mode' asks for its own; disabling takes them back out."
+`limen-hooks-mode' asks for its own, and answers `herdr-usage-functions';
+disabling takes both back out."
   :global t
   :group 'limen-model
   (if limen-model-mode
       (progn
+        (add-hook 'herdr-usage-functions #'limen-model--answer)
         (add-hook 'herdr-status-refresh-hook #'limen-model--on-status-refresh)
         (limen-hooks-subscribe "model" :provider-events limen-model-provider-events
                                :function #'limen-model--report-event))
+    (remove-hook 'herdr-usage-functions #'limen-model--answer)
     (remove-hook 'herdr-status-refresh-hook #'limen-model--on-status-refresh)
     (limen-hooks-unsubscribe "model")))
 

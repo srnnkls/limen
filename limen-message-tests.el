@@ -14,6 +14,7 @@
 (defvar cera-session-keymap nil)
 (defvar cera-session-start-hook nil)
 (defvar herdr-status-field-glyphs)
+(defvar herdr-usage-functions)
 (defvar herdr-status-context-glyphs)
 (defvar herdr-message-preface-functions)
 (defvar limen-scholia-scopes)
@@ -1262,15 +1263,12 @@ blocks answers with its last: the ones before it lead up to a tool."
       (should (equal (limen-message-tests--bare (cdar updates))
                      "\nfirst\nsecond")))))
 
-;; The picker offers the provider's models with their windows beside them,
-;; and moves the agent with the command the provider takes.
 (ert-deftest limen-message-picks-a-model-for-the-agent ()
-  (require 'limen-usage)
   (let ((limen-message-status nil)
         (limen-message-models '((claude :command "/model %s"
                                         :models ("claude-opus-5-5"
                                                  "claude-opus-5-5[1m]"))))
-        sent annotations)
+        sent)
     (limen-message-tests--state
       (cl-letf (((symbol-function 'herdr-agent-find) (lambda (&rest _) 'agent))
                 ((symbol-function 'herdr-agent-session-agent-session) #'ignore)
@@ -1279,18 +1277,41 @@ blocks answers with its last: the ones before it lead up to a tool."
                 ((symbol-function 'herdr-agent-prompt)
                  (lambda (target text) (setq sent (cons target text))))
                 ((symbol-function 'completing-read)
-                 (lambda (_prompt table &rest _)
-                   (let ((annotate (alist-get 'annotation-function
-                                              (cdr (funcall table "" nil 'metadata)))))
-                     (setq annotations
-                           (mapcar (lambda (model)
-                                     (string-trim (funcall annotate model)))
-                                   (all-completions "" table))))
-                   "claude-opus-5-5[1m]")))
+                 (lambda (&rest _) "claude-opus-5-5[1m]")))
         (limen-message-pick-model)
         (should (equal sent '(("server" . "terminal") . "/model claude-opus-5-5[1m]")))
-        (should (equal annotations '("200k" "1M")))
         (should (equal (limen-message--state-model state) "claude-opus-5-5[1m]"))))))
+
+(ert-deftest limen-message-offers-models-with-their-windows ()
+  (skip-unless (and (require 'limen-usage nil t) (require 'herdr-usage nil t)))
+  (let* ((table (limen-message--model-table '("claude-opus-5-5" "claude-opus-5-5[1m]")))
+         (annotate (alist-get 'annotation-function (cdr (funcall table "" nil 'metadata)))))
+    (should (equal (mapcar (lambda (model) (string-trim (funcall annotate model)))
+                           (all-completions "" table))
+                   '("200k" "1M")))))
+
+(ert-deftest limen-message-status-reads-the-usage-herdr-answers ()
+  (skip-unless (require 'herdr-usage nil t))
+  (let ((limen-message-status t)
+        (herdr-usage-functions
+         (list (lambda (_entry) '((context . (236000 . 1000000)))))))
+    (limen-message-tests--state
+      (cl-letf (((symbol-function 'limen-message--elsewhere) #'ignore)
+                ((symbol-function 'herdr--entry-for-target)
+                 (lambda (_target)
+                   '((pane_id . "%1")
+                     (tokens . ((model . "claude-opus-5-5/high")
+                                (context . "236k/200k")))))))
+        (let ((status (substring-no-properties
+                       (limen-message--agent-status state))))
+          (should (string-match-p "claude-opus-5-5\\_>" status))
+          (should (string-match-p "high" status))
+          (should (string-match-p "236k/1M" status))
+          (should-not (string-match-p "/200k" status))
+          (setf (limen-message--state-model state) "claude-opus-5-5[1m]")
+          (should (string-match-p
+                   "claude-opus-5-5\\[1m\\]"
+                   (substring-no-properties (limen-message--agent-status state)))))))))
 
 (defconst limen-message-tests--codex-screens
   '((composer . "› Ask Codex to do anything\n")
@@ -1493,11 +1514,12 @@ where Codex ended up in PLACE."
                 ((symbol-function 'herdr--entry-for-target)
                  (lambda (_target) '((pane_id . "%4"))))
                 ((symbol-function 'limen-model-report)
-                 (lambda (server pane label) (setq reported (list server pane label)))))
+                 (lambda (server pane model effort)
+                   (setq reported (list server pane model effort)))))
         (limen-message-pick-effort))
       (should (equal sent '("/effort xhigh")))
       (should (equal (limen-message--state-effort state) "xhigh"))
-      (should (equal reported '("server" "%4" "Opus 5.5/xhigh"))))))
+      (should (equal reported '("server" "%4" "Opus 5.5" "xhigh"))))))
 
 (ert-deftest limen-message-status-icons-sit-at-text-size-by-default ()
   (should-not (plist-get (cdr (car (face-default-spec 'limen-message-status-icon)))
