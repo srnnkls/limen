@@ -78,6 +78,20 @@ answers (ok . \"\")."
                      ("git" "worktree" "add" "-b" "feat/queue"
                       "/repo/.worktrees/feat--queue" "origin/develop"))))))
 
+(ert-deftest limen-workon-branches-off-the-checked-out-branch-without-a-remote ()
+  (let (commands path)
+    (limen-workon-tests--with-git commands
+        '((("git" "worktree" "list") . (ok . "worktree /repo\nbranch refs/heads/main"))
+          (("git" "symbolic-ref" "--short" "refs/remotes/origin/HEAD") . (fail . "not a symbolic ref"))
+          (("git" "symbolic-ref" "--quiet" "--short" "HEAD") . (ok . "main"))
+          (("git" "rev-parse") . (fail . "")))
+      (limen-workon-worktree "/repo/" "feat/meros" 'trunk (lambda (p) (setq path p))))
+    (should (equal path "/repo/.worktrees/feat--meros"))
+    (should-not (assoc "fetch" (mapcar #'cdr commands)))
+    (should (equal (car commands)
+                   '("git" "worktree" "add" "-b" "feat/meros"
+                     "/repo/.worktrees/feat--meros" "main")))))
+
 (ert-deftest limen-workon-checks-out-an-existing-branch-even-when-fetch-fails ()
   (let (commands path)
     (limen-workon-tests--with-git commands

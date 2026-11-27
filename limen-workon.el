@@ -255,10 +255,21 @@ in while the minibuffer is open join it."
                     (expand-file-name limen-workon-worktree-directory root)))
 
 (defun limen-workon--trunk (root callback)
-  "Call CALLBACK with ROOT's origin default branch, as a remote ref."
-  (limen-workon-process
-   root '("git" "symbolic-ref" "--short" "refs/remotes/origin/HEAD")
-   callback (lambda (_) (funcall callback "origin/main"))))
+  "Call CALLBACK with ROOT's trunk.
+That is origin's default branch, else origin/main, else the branch ROOT
+has checked out, else its HEAD."
+  (cl-flet ((local (_)
+              (limen-workon-process
+               root '("git" "symbolic-ref" "--quiet" "--short" "HEAD")
+               callback (lambda (_) (funcall callback "HEAD")))))
+    (limen-workon-process
+     root '("git" "symbolic-ref" "--short" "refs/remotes/origin/HEAD")
+     callback
+     (lambda (_)
+       (limen-workon-process
+        root '("git" "rev-parse" "--verify" "--quiet" "refs/remotes/origin/main")
+        (lambda (_) (funcall callback "origin/main"))
+        #'local)))))
 
 (defun limen-workon--provision (worktree callback)
   "Have mise trust and install WORKTREE's tools, then call CALLBACK.
@@ -281,8 +292,8 @@ failing mise is reported and CALLBACK still called."
 
 (defun limen-workon--add-worktree (root branch base callback)
   "Add a worktree of BRANCH under ROOT, from BASE when BRANCH is new.
-CALLBACK receives the worktree once origin is fetched, it is added and
-mise has provisioned it."
+CALLBACK receives the worktree once a BASE on origin is fetched, it is
+added and mise has provisioned it."
   (let ((path (limen-workon--worktree-path root branch)))
     (cl-flet ((add (arguments)
                 (limen-workon-process
@@ -297,10 +308,12 @@ mise has provisioned it."
                                 (concat "refs/heads/" branch))
                      (lambda (_) (add (list path branch)))
                      (lambda (_) (add (list "-b" branch path base)))))))
-        (limen-workon-process
-         root (list "git" "fetch" "origin"
-                    (if base (string-remove-prefix "origin/" base) branch))
-         (lambda (_) (added)) (lambda (_) (added)))))))
+        (if (and base (not (string-prefix-p "origin/" base)))
+            (added)
+          (limen-workon-process
+           root (list "git" "fetch" "origin"
+                      (if base (string-remove-prefix "origin/" base) branch))
+           (lambda (_) (added)) (lambda (_) (added))))))))
 
 (defun limen-workon-worktree (root branch base callback)
   "Call CALLBACK with a worktree of BRANCH under ROOT, made when there is none.
