@@ -42,7 +42,8 @@
 
 (defcustom limen-hooks-command nil
   "Command the installed hooks run, without the `hook PROVIDER' arguments.
-Nil resolves `limen' on variable `exec-path', then the package's bin/limen."
+Nil runs the built holder binary, else `limen' on variable `exec-path',
+else the package's bin/limen."
   :type '(choice (const nil) string)
   :group 'limen-hooks)
 
@@ -239,12 +240,15 @@ dropped, so a function hands over text only when `context' says so.")
             (list (format "Unsupported hook provider %s" provider)))))
 
 (defun limen-hooks--default-command ()
-  "Return the absolute `limen' launcher for installed hooks."
+  "Return the absolute command installed hooks run.
+The built holder binary answers without a shell; failing it, the `limen'
+launcher."
   (shell-quote-argument
-   (or (executable-find "limen")
-       (expand-file-name
-        "bin/limen"
-        (file-name-directory (or (locate-library "limen-hooks") load-file-name))))))
+   (let ((program (limen-hooks--io-program)))
+     (if (file-executable-p program)
+         program
+       (or (executable-find "limen")
+           (expand-file-name "bin/limen" (limen-hooks--tree)))))))
 
 (defun limen-hooks-command-line (provider)
   "Return the shell command installed for PROVIDER."
@@ -263,7 +267,7 @@ dropped, so a function hands over text only when `context' says so.")
   "Return non-nil when HANDLER is Limen's hook for PROVIDER."
   (let ((command (alist-get 'command handler)))
     (and (stringp command)
-         (string-match-p (format "limen['\"]? hook %s\\'" provider) command))))
+         (string-match-p (format "limen\\(?:-io\\)?['\"]? hook %s\\'" provider) command))))
 
 (defun limen-hooks--read-settings (file)
   "Return the parsed JSON object in FILE, or nil when it is missing or empty."
@@ -516,6 +520,149 @@ reported and skipped."
                (lambda (event matcher) (member (cons event matcher) dropped)))
             (error
              (message "Limen hooks: %s" (error-message-string err)))))))))
+
+;;; Holder process
+
+(defcustom limen-hooks-io-program nil
+  "The `limen-io' binary that serves hooks.
+Nil runs the one built in Limen's tree."
+  :type '(choice (const nil) file)
+  :group 'limen-hooks)
+
+(defcustom limen-hooks-io-deadline 50
+  "Milliseconds a prompt hook waits for Emacs to render its context.
+A render that comes later reaches the agent with its next hook that can
+carry context."
+  :type 'natnum
+  :group 'limen-hooks)
+
+(defconst limen-hooks--io-not-owner 3
+  "The exit status of a holder that found another one serving hooks.")
+
+(defconst limen-hooks--io-retry 30
+  "Seconds before a non-owning Emacs tries to start its holder again.")
+
+(defvar limen-hooks--io nil
+  "The holder process this Emacs runs, or nil.")
+
+(defvar limen-hooks--io-frames nil
+  "Frames from the holder waiting for dispatch, in order.")
+
+(defvar limen-hooks--io-timer nil
+  "The timer dispatching `limen-hooks--io-frames', or nil.")
+
+(defvar limen-hooks--io-restart nil
+  "The timer starting the holder again, or nil.")
+
+(defun limen-hooks--tree ()
+  "Return the directory of Limen's source tree."
+  (file-name-directory
+   (file-truename (or (locate-library "limen-hooks.el" t)
+                      (locate-library "limen-hooks")
+                      load-file-name))))
+
+(defun limen-hooks--io-program ()
+  "Return the holder binary to run."
+  (or limen-hooks-io-program
+      (expand-file-name "io/target/release/limen-io" (limen-hooks--tree))))
+
+(defun limen-hooks--io-context-events ()
+  "Return, per provider, the events whose hook can carry context."
+  (mapcar (lambda (provider)
+            (cons provider
+                  (vconcat (append (mapcar #'car limen-hooks--context-events)
+                                   (limen-hooks--turn-context-events
+                                    (symbol-name provider))))))
+          (limen-hooks-providers)))
+
+(defun limen-hooks--io-send (frame)
+  "Send FRAME, an alist, to the holder as one line."
+  (when (process-live-p limen-hooks--io)
+    (process-send-string limen-hooks--io (concat (json-serialize frame) "\n"))))
+
+(defun limen-hooks--io-serve (frame)
+  "Dispatch the hook request in FRAME and send the holder its answer."
+  (let ((response (condition-case err
+                      (limen-server-dispatch (alist-get 'request frame))
+                    (error (message "Limen hooks: %s" (error-message-string err))
+                           "5:"))))
+    (limen-hooks--io-send `((type . "reply")
+                            (id . ,(alist-get 'id frame))
+                            (response . ,response)))))
+
+(defun limen-hooks--io-dispatch ()
+  "Serve queued holder frames until input arrives, prompts first."
+  (setq limen-hooks--io-timer nil)
+  (while (and limen-hooks--io-frames (not (input-pending-p)))
+    (limen-hooks--io-serve (pop limen-hooks--io-frames)))
+  (when limen-hooks--io-frames
+    (setq limen-hooks--io-timer
+          (run-at-time 0.02 nil #'limen-hooks--io-dispatch))))
+
+(defun limen-hooks--io-enqueue (frame)
+  "Queue FRAME for dispatch; a frame its hook waits for goes ahead of the others."
+  (setq limen-hooks--io-frames
+        (if (eq (alist-get 'wait frame) t)
+            (let ((waiting (seq-take-while (lambda (queued) (eq (alist-get 'wait queued) t))
+                                           limen-hooks--io-frames)))
+              (append waiting (list frame) (nthcdr (length waiting) limen-hooks--io-frames)))
+          (append limen-hooks--io-frames (list frame))))
+  (unless limen-hooks--io-timer
+    (setq limen-hooks--io-timer (run-at-time 0 nil #'limen-hooks--io-dispatch))))
+
+(defun limen-hooks--io-filter (process output)
+  "Queue each complete line PROCESS wrote in OUTPUT."
+  (let ((lines (split-string (concat (process-get process 'partial) output) "\n")))
+    (process-put process 'partial (car (last lines)))
+    (dolist (line (butlast lines))
+      (unless (string-empty-p line)
+        (condition-case nil
+            (limen-hooks--io-enqueue
+             (json-parse-string line :object-type 'alist :false-object nil))
+          (json-error (message "Limen hooks: unreadable frame from limen-io")))))))
+
+(defun limen-hooks--io-sentinel (process _event)
+  "Start the holder again after PROCESS, the holder, ends while hooks are on."
+  (unless (process-live-p process)
+    (when (eq process limen-hooks--io)
+      (setq limen-hooks--io nil))
+    (when (and limen-hooks-mode (not limen-hooks--io-restart))
+      (setq limen-hooks--io-restart
+            (run-at-time (if (eql (process-exit-status process) limen-hooks--io-not-owner)
+                             limen-hooks--io-retry
+                           1)
+                         nil #'limen-hooks--io-start)))))
+
+(defun limen-hooks--io-start ()
+  "Start the holder unless it runs or its binary is missing."
+  (setq limen-hooks--io-restart nil)
+  (let ((program (limen-hooks--io-program)))
+    (when (and (not (process-live-p limen-hooks--io)) (file-executable-p program))
+      (setq limen-hooks--io
+            (make-process :name "limen-io"
+                          :command (list program "serve")
+                          :connection-type 'pipe
+                          :coding 'utf-8-unix
+                          :noquery t
+                          :stderr (get-buffer-create " *limen-io*")
+                          :filter #'limen-hooks--io-filter
+                          :sentinel #'limen-hooks--io-sentinel))
+      (process-put limen-hooks--io 'partial "")
+      (limen-hooks--io-send `((type . "hello")
+                              (version . 1)
+                              (deadline_ms . ,limen-hooks-io-deadline)
+                              (context_events . ,(limen-hooks--io-context-events)))))))
+
+(defun limen-hooks--io-stop ()
+  "Stop the holder and forget its queued frames."
+  (dolist (timer (list limen-hooks--io-timer limen-hooks--io-restart))
+    (when timer (cancel-timer timer)))
+  (setq limen-hooks--io-timer nil
+        limen-hooks--io-restart nil
+        limen-hooks--io-frames nil)
+  (when (process-live-p limen-hooks--io)
+    (delete-process limen-hooks--io))
+  (setq limen-hooks--io nil))
 
 ;;; Herdr panes
 
@@ -933,15 +1080,19 @@ waits on it."
 Enabling subscribes the context hook events, and the edit review ones
 under `limen-hooks-review-edits', which asks once per provider whose
 settings lack them after the current command; Herdr messages to a
-provider with installed hooks then carry only their text.  Disabling
-unsubscribes them again."
+provider with installed hooks then carry only their text.  Enabling
+also starts `limen-io', which answers hooks so agents never wait on
+Emacs; Emacs serves its requests when input leaves it time.  Disabling
+unsubscribes them again and stops it."
   :global t
   :group 'limen-hooks
   (cond
    (limen-hooks-mode
     (limen-hooks-subscribe "context" :events limen-hooks--context-events)
-    (limen-hooks--subscribe-review))
+    (limen-hooks--subscribe-review)
+    (limen-hooks--io-start))
    (t
+    (limen-hooks--io-stop)
     (limen-hooks-unsubscribe "review")
     (limen-hooks-unsubscribe "context"))))
 

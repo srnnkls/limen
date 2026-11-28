@@ -983,3 +983,83 @@ nothing to snapshot."
               (should (consp (limen-hooks-tests--context prompt root))))))
       (limen-close-session session)
       (delete-directory root t))))
+
+;;; Holder process
+
+(ert-deftest limen-hooks-io-serves-frames-a-hook-waits-for-first ()
+  (let ((limen-hooks--io-frames nil)
+        (limen-hooks--io-timer t))
+    (dolist (frame '(((id . 1) (wait . nil)) ((id . 2) (wait . t))
+                     ((id . 3) (wait . nil)) ((id . 4) (wait . t))))
+      (limen-hooks--io-enqueue frame))
+    (should (equal (mapcar (lambda (frame) (alist-get 'id frame)) limen-hooks--io-frames)
+                   '(2 4 1 3)))))
+
+(ert-deftest limen-hooks-io-queues-only-complete-lines ()
+  (let ((limen-hooks--io-frames nil)
+        (limen-hooks--io-timer t)
+        (process (make-pipe-process :name "limen-hooks-io-test" :noquery t)))
+    (unwind-protect
+        (progn
+          (process-put process 'partial "")
+          (limen-hooks--io-filter process "{\"id\":1,\"wait\":false}\n{\"id\"")
+          (should (equal (mapcar (lambda (frame) (alist-get 'id frame)) limen-hooks--io-frames)
+                         '(1)))
+          (limen-hooks--io-filter process ":2,\"wait\":true}\n")
+          (should (equal (mapcar (lambda (frame) (alist-get 'id frame)) limen-hooks--io-frames)
+                         '(2 1))))
+      (delete-process process))))
+
+(ert-deftest limen-hooks-io-tells-the-holder-which-events-carry-context ()
+  (let ((events (alist-get 'claude (limen-hooks--io-context-events))))
+    (should (seq-contains-p events "UserPromptSubmit"))
+    (should (seq-contains-p events "SessionStart"))))
+
+(ert-deftest limen-hooks-io-recognizes-its-installed-command ()
+  (should (limen-hooks--handler-p '((command . "/x/io/target/release/limen-io hook claude"))
+                                  "claude"))
+  (should (limen-hooks--handler-p '((command . "limen hook claude")) "claude"))
+  (should-not (limen-hooks--handler-p '((command . "limen-io hook codex")) "claude")))
+
+(ert-deftest limen-hooks-io-answers-a-prompt-hook-through-the-holder ()
+  (let ((program (limen-hooks--io-program)))
+    (skip-unless (file-executable-p program))
+    (let* ((runtime (make-temp-file "limen-io-test" t))
+           (process-environment (cons (concat "LIMEN_RUNTIME_DIR=" runtime)
+                                      process-environment))
+           (limen-hooks--io nil)
+           (limen-hooks--io-frames nil)
+           (limen-hooks--io-timer nil)
+           (limen-hooks--io-restart nil)
+           (limen-hooks-mode nil)
+           (limen-hooks-io-deadline 2000)
+           (answer (json-serialize
+                    '((hookSpecificOutput . ((hookEventName . "UserPromptSubmit")
+                                             (additionalContext . "Emacs context")))))))
+      (set-file-modes runtime #o700)
+      (unwind-protect
+          (cl-letf (((symbol-function 'limen-server-dispatch)
+                     (lambda (_request)
+                       (format "0:%s" (base64-encode-string answer t)))))
+            (limen-hooks--io-start)
+            (should (process-live-p limen-hooks--io))
+            (with-timeout (5 (ert-fail "the holder never bound its socket"))
+              (while (not (file-exists-p (expand-file-name "io.sock" runtime)))
+                (accept-process-output limen-hooks--io 0.05)))
+            (let* ((output (generate-new-buffer " *limen-io-hook*"))
+                   (process-environment (cons "LIMEN_SESSION=limen-test" process-environment))
+                   (hook (make-process
+                          :name "limen-io-hook" :buffer output :noquery t
+                          :connection-type 'pipe
+                          :command (list program "hook" "claude"))))
+              (process-send-string
+               hook "{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"hi\"}")
+              (process-send-eof hook)
+              (with-timeout (5 (ert-fail "the hook never finished"))
+                (while (process-live-p hook)
+                  (accept-process-output nil 0.02)))
+              (let ((printed (with-current-buffer output (buffer-string))))
+                (kill-buffer output)
+                (should (string-match-p "Emacs context" printed)))))
+        (limen-hooks--io-stop)
+        (delete-directory runtime t)))))

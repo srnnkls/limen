@@ -1552,6 +1552,31 @@
                   (should (string-match-p "expected-tick\\|focus" output)))))))
       (delete-directory directory t))))
 
+(ert-deftest limen-launcher-hands-a-hook-to-the-holder-binary ()
+  (let* ((directory (make-temp-file "limen-hook-io" t))
+         (io (expand-file-name "limen-io" directory))
+         (seen (expand-file-name "seen" directory))
+         (launcher (expand-file-name
+                    "bin/limen"
+                    (file-name-directory (locate-library "limen-tests")))))
+    (unwind-protect
+        (progn
+          (with-temp-file io
+            (insert (format "#!/bin/sh\n{ printf '%%s|' \"$*\"; cat; } > %s\n"
+                            (shell-quote-argument seen))))
+          (set-file-modes io #o700)
+          (let ((process-environment
+                 (append (list (concat "LIMEN_IO=" io) "LIMEN_SESSION=limen-1")
+                         process-environment)))
+            (with-temp-buffer
+              (insert "payload")
+              (call-process-region (point-min) (point-max) launcher nil nil nil
+                                   "hook" "claude")))
+          (with-temp-buffer
+            (insert-file-contents seen)
+            (should (equal (buffer-string) "hook claude|payload"))))
+      (delete-directory directory t))))
+
 (ert-deftest limen-launcher-hook-frames-the-payload-and-never-fails ()
   (let* ((directory (make-temp-file "limen-hook-cli" t))
          (client (expand-file-name "emacsclient" directory))
@@ -1578,6 +1603,7 @@
                  (let ((process-environment
                         (append environment
                                 (list (concat "EMACSCLIENT=" client)
+                                      (concat "LIMEN_IO=" (expand-file-name "no-io" directory))
                                       (concat "LIMEN_CAPTURE=" capture)
                                       (concat "LIMEN_RESPONSE=" response)
                                       "LIMEN_SESSION" "HERDR_ENV" "LIMEN_FAIL"

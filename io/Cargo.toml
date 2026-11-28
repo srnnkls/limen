@@ -1,0 +1,31 @@
+[package]
+name = "limen-io"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Limen's hook shim and the holder that serves hooks while Emacs drains."
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+anax-event = { git = "file:///Users/srnnkls/projects/anax", branch = "feat/event-crate" }
+base64 = "0.22"
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
