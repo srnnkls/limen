@@ -32,18 +32,14 @@
 (declare-function herdr-status-entry-at-point "ext:herdr-status" ())
 (declare-function herdr-entry-directory "ext:herdr" (entry))
 (declare-function herdr-agent-derive-name "ext:herdr-agent" (entry))
-(declare-function herdr-agent--repository-async "ext:herdr-agent"
-                  (directory callback &optional errback))
+(declare-function herdr-agent--repository "ext:herdr-agent" (directory))
 (declare-function herdr-entry-label "ext:herdr" (entry))
-(declare-function herdr-agent-list-async "ext:herdr-agent"
-                  (callback &optional errback server-key))
+(declare-function herdr-api-agent-list "ext:herdr-api" ())
 (declare-function herdr--entry-server "ext:herdr" (entry))
-(declare-function herdr-agent-rename-async "ext:herdr-agent"
-                  (target title callback &optional errback))
+(declare-function herdr-agent-rename "ext:herdr-agent" (target title))
 (declare-function herdr-agent-branch-of "ext:herdr-agent" (entry))
 (declare-function herdr-agent-name-slug "ext:herdr-agent" (string))
-(declare-function herdr-agent--available-name-async "ext:herdr-agent"
-                  (name server-key callback &optional errback))
+(declare-function herdr-agent--available-name "ext:herdr-agent" (name server-key))
 (declare-function limen-hooks-subscribe "limen-hooks"
                   (feature &key events provider-events function))
 (declare-function limen-hooks-unsubscribe "limen-hooks" (feature))
@@ -137,22 +133,6 @@ the pane the agent runs in does, the way a prompt hook finds it."
                  (throw 'found agent-session)))
              herdr-agent--sessions)
     nil))
-
-(defun limen-herdr-launched-p (session)
-  "Return non-nil when Limen launched the agent SESSION integrates.
-Its environment then names SESSION in `LIMEN_SESSION'."
-  (when-let* (((bound-and-true-p herdr-agent--sessions))
-              (agent-session (limen-herdr-agent-session session))
-              (state (limen-herdr-state agent-session)))
-    (limen-herdr-state-launched-p state)))
-
-(defun limen-herdr--locate (session)
-  "Record the pane Herdr SESSION's agent runs in on its Limen session."
-  (when-let* ((state (limen-herdr-state session))
-              (integration (limen-herdr-state-session state))
-              (pane (herdr-agent-session-pane session)))
-    (setf (limen-session-location integration)
-          (cons (limen-server-key (herdr-agent-session-server session)) pane))))
 
 (defun limen-herdr-attached-p (session)
   "Return non-nil when Emacs shows a terminal for the agent SESSION integrates.
@@ -471,16 +451,12 @@ an agent can look it up as.")
                 (and symbol (format "symbol: %s" symbol))
                 (limen-herdr--diagnostics-text context)))))
 
-(defconst limen-herdr--live-line
-  "live: `limen context` (snapshot), `limen context --section focus` (reaches Emacs)"
-  "Header line pointing at the CLI.")
-
 (defun limen-herdr--context-text (context &optional root live)
   "Return CONTEXT as a structured message with paths relative to ROOT.
 With LIVE, add the `limen context' pointer to the header block."
   (let ((items (alist-get 'items context))
         (text (alist-get 'text context))
-        (live-line (and live limen-herdr--live-line)))
+        (live-line (and live "live: `limen context`")))
     (concat
      "Emacs context\n"
      (if (and (vectorp items) (> (length items) 0))
@@ -751,71 +727,8 @@ the rendered context is typed into the agent's pane."
 (declare-function herdr-agents "ext:herdr" ())
 (declare-function herdr-all-sessions "ext:herdr" ())
 (declare-function herdr-socket-file "ext:herdr-core" ())
-(declare-function herdr-request-async "ext:herdr-core"
-                  (method params callback &optional errback timeout))
 (defvar herdr-session)
 (defvar herdr-socket-path)
-
-(defvar limen-herdr--reports (make-hash-table :test #'equal)
-  "Metadata reports keyed by (SERVER-KEY PANE SOURCE TOKEN).
-Each entry is a list (GENERATION VALUE PUBLISHED): the generation token
-minted with it, the value waiting to go once the report in flight
-settles, or nil, and the function that value's report publishes it with.")
-
-(defun limen-herdr--report-metadata (server pane source token value
-                                            &optional published)
-  "Report VALUE as PANE's TOKEN under SOURCE on SERVER, without waiting.
-One report per pane, source and token is in flight at a time; a newer
-VALUE replaces the one waiting behind it, PUBLISHED with it.  PUBLISHED
-is called with VALUE once herdr accepts it.  Return VALUE when SERVER,
-PANE and VALUE are all present, nil otherwise."
-  (when-let* (((and pane value (fboundp 'herdr-request-async)))
-              (server-key (limen-server-key server)))
-    (let ((key (list server-key pane source token)))
-      (if-let* ((entry (gethash key limen-herdr--reports)))
-          (setcdr entry (list value published))
-        (let ((generation (make-symbol "report")))
-          (puthash key (list generation nil nil) limen-herdr--reports)
-          (limen-herdr--report-send key generation value published))))
-    value))
-
-(defun limen-herdr--report-send (key generation value published)
-  "Send VALUE as KEY's report minted with GENERATION, without waiting.
-PUBLISHED is called with VALUE once herdr accepts it, while KEY's entry
-is still GENERATION's; either way the value waiting behind it goes next."
-  (pcase-let ((`(,server ,pane ,source ,token) key))
-    (let ((herdr-socket-path server))
-      (herdr-request-async
-       "pane.report_metadata"
-       `((pane_id . ,pane) (source . ,source)
-         (tokens . ((,(intern token) . ,value))))
-       (lambda (_result)
-         (when (and published
-                    (eq (car (gethash key limen-herdr--reports)) generation))
-           (funcall published value))
-         (limen-herdr--report-settled key generation))
-       (lambda (_error) (limen-herdr--report-settled key generation))))))
-
-(defun limen-herdr--report-settled (key generation)
-  "Send the value waiting behind KEY's report once it has settled.
-The value goes with the PUBLISHED function its entry holds, which is
-called with it once herdr accepts it.  Nothing is sent or published
-unless KEY's entry is still the one minted with GENERATION; a report
-that failed is not retried."
-  (when-let* ((entry (gethash key limen-herdr--reports))
-              ((eq (car entry) generation)))
-    (pcase-let ((`(,_ ,value ,published) entry))
-      (if (null value)
-          (remhash key limen-herdr--reports)
-        (setcdr entry (list nil nil))
-        (limen-herdr--report-send key generation value published)))))
-
-(defun limen-herdr--report-forget (source token)
-  "Drop every report under SOURCE and TOKEN, in flight or waiting."
-  (maphash (lambda (key _entry)
-             (when (and (equal (nth 2 key) source) (equal (nth 3 key) token))
-               (remhash key limen-herdr--reports)))
-           limen-herdr--reports))
 
 (defun limen-herdr-agents ()
   "Return every agent Herdr knows, each behind the socket of its session.
@@ -896,72 +809,19 @@ about the subject than the assistant's.")
   "How many of a session's last records are searched for its turns.
 A session carries far more tool traffic than talk.")
 
-(defconst limen-herdr--memex-flags '("--non-interactive" "--no-update-check")
-  "What memex is told after its arguments, so that it never asks or updates.")
-
-(defun limen-herdr--memex-objects (output)
-  "Return the JSON objects memex OUTPUT prints one to a line.
-A line that is no JSON object is left out."
-  (delq nil (mapcar (lambda (line)
-                      (ignore-errors
-                        (json-parse-string line :object-type 'alist
-                                           :null-object nil :false-object nil)))
-                    (split-string output "\n" t))))
-
-(defun limen-herdr--run-async (command callback errback &optional timeout)
-  "Run COMMAND without waiting and call CALLBACK with what it prints.
-COMMAND is a list of the program and its arguments.  ERRBACK is called
-with the error instead when the program is missing, fails, or has not
-exited within TIMEOUT seconds, `limen-herdr-name-timeout' by default.
-Exactly one of them is called, and its process, buffers and timer go on
-every outcome.  Return the process, for its input, or nil when it could
-not start.  `limen-herdr--memex-async' and `limen-herdr--start-naming'
-run their programs through it."
-  (let ((output "")
-        (stderr (generate-new-buffer " *limen stderr*" t))
-        (done nil)
-        (process nil)
-        (timer nil))
-    (cl-flet ((finish (function argument)
-                (unless done
-                  (setq done t)
-                  (when timer (cancel-timer timer))
-                  (when (process-live-p process) (delete-process process))
-                  (kill-buffer stderr)
-                  (funcall function argument))))
-      (condition-case err
-          (setq process
-                (make-process
-                 :name (car command) :command command
-                 :connection-type 'pipe :coding 'utf-8-unix :noquery t
-                 :stderr stderr
-                 :filter (lambda (_ chunk) (setq output (concat output chunk)))
-                 :sentinel
-                 (lambda (process event)
-                   (when (memq (process-status process) '(exit signal))
-                     (if (and (eq (process-status process) 'exit)
-                              (zerop (process-exit-status process)))
-                         (finish callback output)
-                       (finish errback (list 'error (car command)
-                                             (string-trim event))))))))
-        (file-error (finish errback err)))
-      (when process
-        (setq timer (run-with-timer
-                     (or timeout limen-herdr-name-timeout) nil
-                     (lambda ()
-                       (finish errback (list 'error (car command) "timed out")))))
-        process))))
-
-(defun limen-herdr--memex-async (callback errback &rest arguments)
-  "Call CALLBACK with the JSON objects memex prints for ARGUMENTS.
-Emacs does not wait for memex: `limen-herdr--run-async' runs it, and
-ERRBACK is called with the error instead when it fails."
-  (when-let* ((process (limen-herdr--run-async
-                        (append '("memex") arguments limen-herdr--memex-flags)
-                        (lambda (output)
-                          (funcall callback (limen-herdr--memex-objects output)))
-                        errback)))
-    (process-send-eof process)))
+(defun limen-herdr--memex (&rest arguments)
+  "Return the JSON objects memex prints for ARGUMENTS, or nil where it fails."
+  (when (executable-find "memex")
+    (with-temp-buffer
+      (when (eq 0 (ignore-errors
+                    (apply #'call-process "memex" nil '(t nil) nil
+                           (append arguments
+                                   '("--non-interactive" "--no-update-check")))))
+        (delq nil (mapcar (lambda (line)
+                            (ignore-errors
+                              (json-parse-string line :object-type 'alist
+                                                 :null-object nil :false-object nil)))
+                          (split-string (buffer-string) "\n" t)))))))
 
 (defconst limen-herdr--injected-regexp
   (rx bos (* space) (or (seq "<" (+ (in "a-z_-")) ">")
@@ -986,114 +846,72 @@ ERRBACK is called with the error instead when it fails."
                 ((equal role "user") (concat (substring text 0 limit) "…"))
                 (t (concat "…" (substring text (- (length text) limit))))))))
 
-(defun limen-herdr--page-info-arguments (session-id)
-  "Return the memex arguments reading how many records SESSION-ID holds."
-  (list "session" session-id "--full" "--page-info" "--limit" "1"))
-
-(defun limen-herdr--page-total (lines)
-  "Return the record total memex LINES give, or nil."
-  (seq-some (lambda (line) (alist-get 'total line)) lines))
-
-(defun limen-herdr--last-records-arguments (session-id total)
-  "Return the memex arguments reading the last of SESSION-ID's TOTAL records."
-  (list "session" session-id "--full"
-        "--offset" (number-to-string (max 0 (- total limen-herdr--name-records)))
-        "--limit" (number-to-string limen-herdr--name-records)))
-
-(defun limen-herdr--recent-messages-async (session-id callback &optional count)
-  "Call CALLBACK with the last turns memex holds for SESSION-ID, oldest first.
-They are the COUNT messages `limen-herdr--turn-messages' gives.  Emacs
-does not wait for memex, and a memex that fails answers nil."
-  (let ((failed (lambda (_error) (funcall callback nil))))
-    (if (not (stringp session-id))
-        (funcall callback nil)
-      (apply #'limen-herdr--memex-async
-             (lambda (lines)
-               (if-let* ((total (limen-herdr--page-total lines)))
-                   (apply #'limen-herdr--memex-async
-                          (lambda (lines)
-                            (funcall callback (limen-herdr--turn-messages lines count)))
-                          failed
-                          (limen-herdr--last-records-arguments session-id total))
-                 (funcall callback nil)))
-             failed
-             (limen-herdr--page-info-arguments session-id)))))
-
-(defun limen-herdr--turn-messages (lines &optional count)
-  "Return the last turns in memex LINES as messages, oldest first.
+(defun limen-herdr--recent-messages (session-id &optional count)
+  "Return the last turns memex holds for SESSION-ID as messages, oldest first.
 Each turn gives what the user asked and what the assistant answered, as
 conses of the role and its text.  COUNT turns are read, by default
 `limen-herdr--name-turns'."
-  (let ((turns nil))
-    (dolist (line lines)
-      (let* ((record (alist-get 'record line))
-             (role (alist-get 'role record))
-             (text (alist-get 'text record))
-             (turn (alist-get 'turn_id record)))
-        (when (limen-herdr--said-p role text)
-          (unless (equal turn (car (car turns)))
-            (push (list turn) turns))
-          (push (cons role text) (cdr (car turns))))))
-    (mapcan (lambda (turn)
-              (let ((said (reverse (cdr turn))))
-                (delq nil
-                      (mapcar (lambda (role)
-                                (when-let* ((texts (delq nil (mapcar (lambda (each)
-                                                                       (and (equal (car each) role)
-                                                                            (cdr each)))
-                                                                     said))))
-                                  (limen-herdr--side role texts)))
-                              '("user" "assistant")))))
-            (reverse (seq-take turns (or count limen-herdr--name-turns))))))
+  (when-let* (((stringp session-id))
+              (total (seq-some (lambda (line) (alist-get 'total line))
+                               (limen-herdr--memex "session" session-id "--full"
+                                                   "--page-info" "--limit" "1"))))
+    (let ((turns nil))
+      (dolist (line (limen-herdr--memex
+                     "session" session-id "--full"
+                     "--offset" (number-to-string
+                                 (max 0 (- total limen-herdr--name-records)))
+                     "--limit" (number-to-string limen-herdr--name-records)))
+        (let* ((record (alist-get 'record line))
+               (role (alist-get 'role record))
+               (text (alist-get 'text record))
+               (turn (alist-get 'turn_id record)))
+          (when (limen-herdr--said-p role text)
+            (unless (equal turn (car (car turns)))
+              (push (list turn) turns))
+            (push (cons role text) (cdr (car turns))))))
+      (mapcan (lambda (turn)
+                (let ((said (reverse (cdr turn))))
+                  (delq nil
+                        (mapcar (lambda (role)
+                                  (when-let* ((texts (delq nil (mapcar (lambda (each)
+                                                                         (and (equal (car each) role)
+                                                                              (cdr each)))
+                                                                       said))))
+                                    (limen-herdr--side role texts)))
+                                '("user" "assistant")))))
+              (reverse (seq-take turns (or count limen-herdr--name-turns)))))))
 
 (defconst limen-herdr--name-opening-records 40
   "How many of a session's first records are searched for its opening request.")
 
-(defun limen-herdr--opening-arguments (session-id)
-  "Return the memex arguments reading SESSION-ID's first records."
-  (list "session" session-id "--full" "--limit"
-        (number-to-string limen-herdr--name-opening-records)))
-
-(defun limen-herdr--opening-in (lines)
-  "Return the first request memex LINES hold, or nil."
-  (when-let* ((text (seq-some
+(defun limen-herdr--opening-request (session-id)
+  "Return the request memex holds as SESSION-ID's first, or nil."
+  (when-let* (((stringp session-id))
+              (text (seq-some
                      (lambda (line)
                        (let* ((record (alist-get 'record line))
                               (text (alist-get 'text record)))
                          (and (limen-herdr--said-p (alist-get 'role record) text)
                               (equal (alist-get 'role record) "user")
                               text)))
-                     lines)))
+                     (limen-herdr--memex
+                      "session" session-id "--full" "--limit"
+                      (number-to-string limen-herdr--name-opening-records)))))
     (cdr (limen-herdr--side "user" (list text)))))
 
-(defun limen-herdr--opening-request-async (session-id callback)
-  "Call CALLBACK with the request memex holds as SESSION-ID's first, or nil.
-Emacs does not wait for memex, and a memex that fails answers nil."
-  (if (not (stringp session-id))
-      (funcall callback nil)
-    (apply #'limen-herdr--memex-async
-           (lambda (lines) (funcall callback (limen-herdr--opening-in lines)))
-           (lambda (_error) (funcall callback nil))
-           (limen-herdr--opening-arguments session-id))))
-
-(defun limen-herdr--others (entry agents)
-  "Return the AGENTS but ENTRY as shown, each once.
+(defun limen-herdr--other-agents (entry)
+  "Return the agents running beside ENTRY in its herdr session, as shown.
 Each goes by its name's title, or the title its terminal shows."
-  (delete-dups
-   (delq nil
-         (mapcar (lambda (agent)
-                   (unless (equal (alist-get 'pane_id agent) (alist-get 'pane_id entry))
-                     (when-let* ((label (herdr-entry-label agent)))
-                       (truncate-string-to-width label 60 nil nil "…"))))
-                 agents))))
-
-(defun limen-herdr--other-agents-async (entry callback errback)
-  "Call CALLBACK with the agents running beside ENTRY, without waiting.
-They are the ones `limen-herdr--others' gives from its herdr session.
-ERRBACK is called with the error instead when herdr cannot be reached."
-  (herdr-agent-list-async
-   (lambda (agents) (funcall callback (limen-herdr--others entry agents)))
-   errback (herdr--entry-server entry)))
+  (let ((server (herdr--entry-server entry)))
+    (delete-dups
+     (delq nil
+           (mapcar (lambda (agent)
+                     (unless (equal (alist-get 'pane_id agent) (alist-get 'pane_id entry))
+                       (when-let* ((label (herdr-entry-label agent)))
+                         (truncate-string-to-width label 60 nil nil "…"))))
+                   (ignore-errors
+                     (let ((herdr-socket-path server))
+                       (alist-get 'agents (herdr-api-agent-list)))))))))
 
 (defun limen-herdr--tagged (tag text)
   "Return TEXT fenced in TAG, or nil where there is none."
@@ -1112,23 +930,32 @@ has asked anything of yet has no entry.")
   "Return the label of the agent ENTRY branches from, while it is unnamed."
   (and (fboundp 'herdr-agent-branch-of) (herdr-agent-branch-of entry)))
 
-(defun limen-herdr--describe (entry repository opening messages others)
+(defun limen-herdr--name-description (entry)
   "Return the description of Herdr agent ENTRY Claude names it from, or nil.
-REPOSITORY is the repository ENTRY's directory belongs to, or nil;
-OPENING, MESSAGES and OTHERS are its opening request, its recent
-messages and the names the agents beside it go by.  Each part is fenced
-in a tag of its own and the request to name the agent comes last, so
-that what the agent was told is never taken for what Claude is asked.
-An agent with neither a terminal title nor a conversation has nothing
-to be named after.  A branch goes without its title, which names the
-session it was branched from."
+Each part is fenced in a tag of its own and the request to name the
+agent comes last, so that what the agent was told is never taken for
+what Claude is asked.  An agent with neither a terminal title nor a
+conversation has nothing to be named after.  A branch is described from
+the first prompt it was asked on: its title and the turns before it are
+the session it was branched from."
   (let* ((parent (limen-herdr--branch-of entry))
+         (key (and parent (cons (herdr--entry-server entry) (alist-get 'pane_id entry))))
          (title (alist-get 'terminal_title_stripped entry))
          (title (and (not parent)
                      (stringp title)
                      (not (limen-herdr--generic-label-p title (alist-get 'agent entry)))
                      title))
-         (directory (herdr-entry-directory entry)))
+         (directory (herdr-entry-directory entry))
+         (session (alist-get 'value (alist-get 'agent_session entry)))
+         (opening (if parent
+                      (gethash key limen-herdr--openings)
+                    (limen-herdr--opening-request session)))
+         (messages (limen-herdr--recent-messages
+                    session (and parent
+                                 (min limen-herdr--name-turns
+                                      (gethash key limen-herdr--turns
+                                               limen-herdr--name-turns)))))
+         (others (limen-herdr--other-agents entry)))
     (when (or title opening messages)
       (concat
        (limen-herdr--tagged
@@ -1136,7 +963,8 @@ session it was branched from."
         (format "repository: %s\nharness: %s\nterminal title: %s"
                 (if directory
                     (file-name-nondirectory
-                     (directory-file-name (or repository directory)))
+                     (directory-file-name (or (herdr-agent--repository directory)
+                                              directory)))
                   "unknown")
                 (or (alist-get 'agent entry) "unknown")
                 (or title "none")))
@@ -1148,41 +976,6 @@ session it was branched from."
                    messages "\n\n"))
        (limen-herdr--tagged "names_taken" (string-join others "\n"))
        "Name the agent described above."))))
-
-(defun limen-herdr--name-description-async (entry callback errback)
-  "Call CALLBACK with the description of Herdr agent ENTRY, without waiting.
-The description is the one `limen-herdr--describe' gives.
-ERRBACK is called with the error instead when a read it needs fails:
-the agents beside ENTRY.  Memex and git failing leave their parts out.
-A branch is described from the first prompt it was asked on: the turns
-before it are the session it was branched from."
-  (let* ((directory (herdr-entry-directory entry))
-         (session (alist-get 'value (alist-get 'agent_session entry)))
-         (key (and (limen-herdr--branch-of entry)
-                   (cons (herdr--entry-server entry) (alist-get 'pane_id entry))))
-         (count (and key (min limen-herdr--name-turns
-                              (gethash key limen-herdr--turns limen-herdr--name-turns)))))
-    (limen-herdr--other-agents-async
-     entry
-     (lambda (others)
-       (let ((described
-              (lambda (opening)
-                (limen-herdr--recent-messages-async
-                 session
-                 (lambda (messages)
-                   (let ((describe (lambda (repository)
-                                     (funcall callback
-                                              (limen-herdr--describe
-                                               entry repository opening messages others)))))
-                     (if directory
-                         (herdr-agent--repository-async
-                          directory describe (lambda (_error) (funcall describe nil)))
-                       (funcall describe nil))))
-                 count))))
-         (if key
-             (funcall described (gethash key limen-herdr--openings))
-           (limen-herdr--opening-request-async session described))))
-     errback)))
 
 (defun limen-herdr--name-answer (output)
   "Return the agent title Claude answered in OUTPUT, or nil when it is not one.
@@ -1221,16 +1014,28 @@ unless they open or close the title."
 
 (defun limen-herdr--start-naming (description callback)
   "Ask Claude to name DESCRIPTION and return the process, or nil.
-CALLBACK receives the title Claude answers, or nil, once it exits or
-`limen-herdr-name-timeout' has passed."
-  (when-let* ((process (limen-herdr--run-async
-                        (limen-herdr--name-command)
-                        (lambda (output)
-                          (funcall callback (limen-herdr--name-answer output)))
-                        (lambda (_error) (funcall callback nil)))))
-    (process-send-string process description)
-    (process-send-eof process)
-    process))
+CALLBACK receives the title Claude answers, or nil, once it exits."
+  (let ((output "")
+        (stderr (generate-new-buffer " *limen name stderr*")))
+    (condition-case nil
+        (let ((process
+               (make-process
+                :name "limen-name" :command (limen-herdr--name-command)
+                :connection-type 'pipe :coding 'utf-8-unix :noquery t
+                :stderr stderr
+                :filter (lambda (_ chunk) (setq output (concat output chunk)))
+                :sentinel
+                (lambda (process _)
+                  (when (memq (process-status process) '(exit signal))
+                    (kill-buffer stderr)
+                    (funcall callback
+                             (and (eq (process-status process) 'exit)
+                                  (zerop (process-exit-status process))
+                                  (limen-herdr--name-answer output))))))))
+          (process-send-string process description)
+          (process-send-eof process)
+          process)
+      (file-missing (kill-buffer stderr) nil))))
 
 (defun limen-herdr--ask-name (description)
   "Return what Claude answers for DESCRIPTION within the timeout, or nil.
@@ -1253,18 +1058,10 @@ and \\[keyboard-quit] gives up on it."
   "Return a title Claude gives Herdr agent ENTRY after its task.
 Herdr names the agent with its slug.  Where Claude gives none in
 `limen-herdr-name-timeout', the name is the one `herdr-agent-derive-name'
-derives.  Emacs waits on the description as on the answer, and
-\\[keyboard-quit] gives up on it."
+derives."
   (or (with-temp-message "Naming the agent…"
-        (let ((settled nil)
-              (description nil))
-          (limen-herdr--name-description-async
-           entry
-           (lambda (text) (setq description text settled t))
-           (lambda (_error) (setq settled t)))
-          (while (not settled)
-            (accept-process-output nil 0.05))
-          (and description (limen-herdr--ask-name description))))
+        (when-let* ((description (limen-herdr--name-description entry)))
+          (limen-herdr--ask-name description)))
       (herdr-agent-derive-name entry)))
 
 (defcustom limen-herdr-auto-name-turns 1
@@ -1306,68 +1103,48 @@ A branch still under its parent's label goes by one."
   (or (limen-herdr--branch-of entry)
       (limen-herdr--generic-label-p (herdr-entry-label entry) (alist-get 'agent entry))))
 
-(defun limen-herdr--agent-at-async (server pane callback errback)
-  "Call CALLBACK with the entry of the agent in PANE on SERVER, or nil.
-Emacs does not wait for herdr.  ERRBACK is called with the error instead
-when herdr cannot be reached."
-  (if (not (fboundp 'herdr-agent-list-async))
-      (funcall errback '(error "Herdr agents are not loaded"))
-    (herdr-agent-list-async
-     (lambda (agents)
-       (funcall callback
-                (when-let* ((agent (seq-find (lambda (agent)
-                                               (equal (alist-get 'pane_id agent) pane))
-                                             agents)))
-                  (cons (cons 'server_key server) agent))))
-     errback server)))
+(defun limen-herdr--agent-at (server pane)
+  "Return the entry of the agent in PANE on SERVER, or nil."
+  (when-let* ((agent (seq-find (lambda (agent) (equal (alist-get 'pane_id agent) pane))
+                               (ignore-errors
+                                 (let ((herdr-socket-path server))
+                                   (alist-get 'agents (herdr-api-agent-list)))))))
+    (cons (cons 'server_key server) agent)))
 
 (defun limen-herdr--auto-rename (server pane title)
   "Name the agent in PANE on SERVER after TITLE, if it is still generic.
-A taken name gives way to the unique one herdr would take instead.
-Emacs does not wait for herdr, and a rename it cannot make is dropped."
+A taken name gives way to the unique one herdr would take instead."
   (when-let* ((title title)
+              (entry (limen-herdr--agent-at server pane))
+              ((limen-herdr--generic-p entry))
               (slug (herdr-agent-name-slug title)))
-    (limen-herdr--agent-at-async
-     server pane
-     (lambda (entry)
-       (when (and entry (limen-herdr--generic-p entry))
-         (herdr-agent--available-name-async
-          slug server
-          (lambda (name)
-            (herdr-agent-rename-async (cons server (alist-get 'terminal_id entry))
-                                      (if (equal name slug) title name)
-                                      #'ignore #'ignore))
-          #'ignore)))
-     #'ignore)))
+    (let ((name (herdr-agent--available-name slug server)))
+      (condition-case err
+          (herdr-agent-rename (cons server (alist-get 'terminal_id entry))
+                              (if (equal name slug) title name))
+        (error (let ((inhibit-message t))
+                 (message "Limen could not name agent %s: %s"
+                          pane (error-message-string err))))))))
 
 (defun limen-herdr--auto-name (server pane turns)
   "Have Claude name the agent in PANE on SERVER, if it is still generic.
 TURNS is how many it has finished; a branch waits for
-`limen-herdr-branch-name-turns' of them.  Emacs waits on neither herdr,
-memex, git nor Claude, and naming stops where one of them fails."
-  (limen-herdr--agent-at-async
-   server pane
-   (lambda (entry)
-     (when (and entry
-                (limen-herdr--generic-p entry)
-                (not (and (limen-herdr--branch-of entry)
-                          (< turns limen-herdr-branch-name-turns))))
-       (limen-herdr--name-description-async
-        entry
-        (lambda (description)
-          (when description
-            (limen-herdr--start-naming
-             description (lambda (title)
-                           (when limen-herdr-auto-name-mode
-                             (limen-herdr--auto-rename server pane title))))))
-        #'ignore)))
-   #'ignore))
+`limen-herdr-branch-name-turns' of them."
+  (when-let* ((entry (limen-herdr--agent-at server pane))
+              ((limen-herdr--generic-p entry))
+              ((not (and (limen-herdr--branch-of entry)
+                         (< turns limen-herdr-branch-name-turns))))
+              (description (limen-herdr--name-description entry)))
+    (limen-herdr--start-naming
+     description (lambda (title)
+                   (when limen-herdr-auto-name-mode
+                     (limen-herdr--auto-rename server pane title))))))
 
 (defun limen-herdr--on-turn (_provider payload _session _request)
   "Count the turn hook PAYLOAD ends, naming its agent every few of them.
 Turns count from the first prompt that asks something: before it the
-session holds nothing to be named after.  A replayed turn counts without
-naming.  Answers nil, adding nothing to the context a prompt carries."
+session holds nothing to be named after.  Answers nil, adding nothing to
+the context a prompt carries."
   (when-let* ((server (alist-get 'server payload))
               (pane (alist-get 'pane payload))
               (key (cons server pane)))
@@ -1382,8 +1159,7 @@ naming.  Answers nil, adding nothing to the context a prompt carries."
        (when-let* ((counted (gethash key limen-herdr--turns)))
          (let ((turns (1+ counted)))
            (puthash key turns limen-herdr--turns)
-           (when (and (zerop (% turns (max 1 limen-herdr-auto-name-turns)))
-                      (not (alist-get 'replay payload)))
+           (when (zerop (% turns (max 1 limen-herdr-auto-name-turns)))
              (run-with-timer 0 nil #'limen-herdr--auto-name server pane turns)))))))
   nil)
 
@@ -1425,7 +1201,7 @@ them."
        (if (limen-provider-hook-transport (limen-provider provider))
            (limen-herdr--prepare session provider nil nil)
          (limen-herdr--adopt-cli-only session provider)))
-      (:attached (limen-herdr--locate session))
+      (:attached nil)
       (:status (limen-herdr-status session))
       (:detach (limen-herdr-detach session)))))
 

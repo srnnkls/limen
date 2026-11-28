@@ -16,8 +16,7 @@
 (declare-function herdr-agent-adopt "ext:herdr-agent"
                   (agent &rest arguments) t)
 (declare-function herdr-agent-list "ext:herdr-agent" (&optional server-key))
-(declare-function herdr-herd-live-agents-async "ext:herdr-herd"
-                  (callback &optional errback session))
+(declare-function herdr-herd-live-agents "ext:herdr-herd" (&optional session))
 (declare-function herdr-known-sessions "ext:herdr" ())
 (declare-function herdr-agent-session-server "ext:herdr-agent" (session) t)
 (declare-function herdr-agent-session-terminal "ext:herdr-agent" (session) t)
@@ -76,6 +75,11 @@ terminal follows when something asks to see it."
    agent :server-key (or server-key (alist-get 'server_key agent))
    :attach attach :display display))
 
+(defun limen-herdr-claude--agent-for-pane (server-key pane-id)
+  "Return SERVER-KEY's agent in PANE-ID."
+  (cl-find pane-id (herdr-agent-list server-key)
+           :key (lambda (agent) (alist-get 'pane_id agent)) :test #'equal))
+
 (defcustom limen-herdr-claude-adopt-quietly t
   "Whether an adopted agent is taken up out of sight and one at a time.
 Nobody asked for an automatic adoption, so it claims no window and waits
@@ -99,10 +103,6 @@ machine left alone works through the queue."
 
 (defvar limen-herdr-claude--adopt-timer nil
   "Timer draining `limen-herdr-claude--adopt-queue', or nil when idle.")
-
-(defvar limen-herdr-claude--adopt-generation 0
-  "Count of switches of `limen-herdr-claude-auto-adopt-mode'.
-A herdr answer adopts only within the generation that asked for it.")
 
 (defcustom limen-herdr-claude-adopt-attach nil
   "Whether an automatic adoption also opens the agent's terminal in Emacs.
@@ -153,47 +153,30 @@ asks to see it."
 
 (defun limen-herdr-claude--maybe-adopt (server-key type data)
   "Adopt Claude from Herdr event TYPE and DATA on SERVER-KEY.
-The agent is looked up once herdr answers, without waiting for it; an
-agent herdr does not report for the pane, a herdr that cannot be
-reached, or an answer arriving after the mode was switched, is left
-alone.  The attachment stays off screen; nothing you are looking at
-moves."
+The attachment stays off screen; nothing you are looking at moves."
   (when (and (equal type "pane.agent_detected")
              (equal (alist-get 'agent data) "claude")
              (not (alist-get 'released data)))
-    (let ((generation limen-herdr-claude--adopt-generation))
-      (limen-herdr--agent-at-async
-       server-key (alist-get 'pane_id data)
-       (lambda (agent)
-         (when (and agent
-                    (= generation limen-herdr-claude--adopt-generation)
-                    (funcall limen-herdr-claude-auto-adopt-predicate agent))
-           (if limen-herdr-claude-adopt-quietly
-               (limen-herdr-claude--queue-adoption agent server-key)
-             (limen-herdr-claude--adopt-now agent server-key))))
-       #'ignore))))
+    (when-let* ((agent (limen-herdr-claude--agent-for-pane
+                        server-key (alist-get 'pane_id data)))
+                ((funcall limen-herdr-claude-auto-adopt-predicate agent)))
+      (if limen-herdr-claude-adopt-quietly
+          (limen-herdr-claude--queue-adoption agent server-key)
+        (limen-herdr-claude--adopt-now agent server-key)))))
 
 (defun limen-herdr-claude--seed ()
   "Queue adoption of every Claude agent already running that the predicate accepts.
 Detection events reach Emacs only for agents that start after it does;
 the ones running before it are taken up here, one idle moment at a time.
 A prompt hook gives context only to a pane Emacs holds a session for,
-so an agent left out here would stay unaware of Emacs.  The agents are
-queued once herdr answers, without waiting for it; a herdr that cannot
-be reached, or an answer arriving after the mode was switched, queues
-none."
-  (when (and (require 'herdr-herd nil t)
-             (fboundp 'herdr-herd-live-agents-async))
-    (let ((generation limen-herdr-claude--adopt-generation))
-      (herdr-herd-live-agents-async
-       (lambda (agents)
-         (when (= generation limen-herdr-claude--adopt-generation)
-           (dolist (agent agents)
-             (when (and (equal (alist-get 'agent agent) "claude")
-                        (funcall limen-herdr-claude-auto-adopt-predicate agent))
-               (limen-herdr-claude--queue-adoption
-                agent (alist-get 'server_key agent))))))
-       #'ignore))))
+so an agent left out here would stay unaware of Emacs."
+  (when (require 'herdr-herd nil t)
+    (condition-case nil
+        (dolist (agent (herdr-herd-live-agents))
+          (when (and (equal (alist-get 'agent agent) "claude")
+                     (funcall limen-herdr-claude-auto-adopt-predicate agent))
+            (limen-herdr-claude--queue-adoption agent (alist-get 'server_key agent))))
+      (error nil))))
 
 ;;;###autoload
 (define-minor-mode limen-herdr-claude-auto-adopt-mode
@@ -201,7 +184,6 @@ none."
 Enabling also takes up the Claude agents already running."
   :global t
   :group 'limen-herdr
-  (cl-incf limen-herdr-claude--adopt-generation)
   (if limen-herdr-claude-auto-adopt-mode
       (progn
         (unless limen-herdr-mode

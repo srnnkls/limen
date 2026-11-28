@@ -3,7 +3,6 @@
 (require 'cl-lib)
 (require 'ert)
 (require 'limen-activity)
-(require 'limen-test-helper)
 
 (defmacro limen-activity-tests--with-records (&rest body)
   "Run BODY with empty activity records and no refresh to request."

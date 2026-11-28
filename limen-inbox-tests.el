@@ -3,7 +3,6 @@
 (require 'cl-lib)
 (require 'ert)
 (require 'limen-inbox)
-(require 'limen-test-helper)
 
 (defvar herdr-status-sections-functions)
 
