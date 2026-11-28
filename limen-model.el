@@ -24,10 +24,6 @@
 (require 'limen-transcript)
 (require 'limen-herdr)
 
-(declare-function herdr-api-pane-report-metadata "ext:herdr-api"
-                  (pane-id source &rest arguments))
-
-(defvar herdr-socket-path)
 (defvar herdr-usage-model-token)
 (defvar herdr-usage-functions)
 (declare-function herdr-status-request-refresh "ext:herdr-status" ())
@@ -115,24 +111,23 @@ answer one.")
 (defun limen-model-report (server pane model &optional effort)
   "Report MODEL, answered at EFFORT, as PANE's model on the Herdr SERVER.
 Herdr asks Limen for it from then on, and the pane carries it as a
-metadata token for a reader outside Emacs.  Returns the label reported
-on success, and has a live dashboard redraw it.  A server that cannot be
+metadata token for a reader outside Emacs, sent without waiting.
+Returns the label once it is accepted for sending, and has a live
+dashboard redraw it once herdr takes it.  A server that cannot be
 reached is not worth interrupting a hook over, so the report is dropped
 instead."
   (when (and server pane model)
     (condition-case nil
-        (let ((herdr-socket-path server)
-              (effort (and (stringp effort) (not (string-empty-p effort)) effort))
-              (label (limen-model-label model effort)))
+        (let* ((effort (and (stringp effort) (not (string-empty-p effort)) effort))
+               (label (limen-model-label model effort)))
           (puthash (limen-herdr-pane-key server pane)
                    (cons (cons 'model model) (and effort (list (cons 'effort effort))))
                    limen-model--panes)
-          (herdr-api-pane-report-metadata
-           pane limen-model-source
-           :tokens (list (cons (intern (limen-model-token)) label)))
-          (when (fboundp 'herdr-status-request-refresh)
-            (herdr-status-request-refresh))
-          label)
+          (limen-herdr--report-metadata
+           server pane limen-model-source (limen-model-token) label
+           (lambda (_label)
+             (when (fboundp 'herdr-status-request-refresh)
+               (herdr-status-request-refresh)))))
       (error nil))))
 
 (defun limen-model--answer (entry)
@@ -287,7 +282,8 @@ disabling takes both back out."
                                :function #'limen-model--report-event))
     (remove-hook 'herdr-usage-functions #'limen-model--answer)
     (remove-hook 'herdr-status-refresh-hook #'limen-model--on-status-refresh)
-    (limen-hooks-unsubscribe "model")))
+    (limen-hooks-unsubscribe "model")
+    (limen-herdr--report-forget limen-model-source (limen-model-token))))
 
 (provide 'limen-model)
 ;;; limen-model.el ends here

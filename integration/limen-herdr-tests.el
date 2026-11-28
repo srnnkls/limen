@@ -163,7 +163,8 @@
                    '((server_key . "/tmp/herdr.sock")
                      (terminal_id . "term-claude")))
                   (concat "Emacs context\nfile: context.el:1:0-2:4"
-                          "\nmode: emacs-lisp-mode\nlive: `limen context`"
+                          "\nmode: emacs-lisp-mode\nlive: `limen context` (snapshot), "
+                          "`limen context --section focus` (reaches Emacs)"
                           "\n\n```\nalpha\nbeta\n```")))
                 (deactivate-mark)
                 (goto-char (point-min))
@@ -174,7 +175,8 @@
                    '((server_key . "/tmp/herdr.sock")
                      (terminal_id . "term-claude")))
                   (concat "Emacs context\nfile: context.el:3:0-3:5"
-                          "\nmode: emacs-lisp-mode\nlive: `limen context`"
+                          "\nmode: emacs-lisp-mode\nlive: `limen context` (snapshot), "
+                          "`limen context --section focus` (reaches Emacs)"
                           "\n\n```\ngamma\n```")))))
           (should (equal resolved '("/tmp/herdr.sock" . "term-claude")))
           (should (= (length rendered) 2))
@@ -221,7 +223,8 @@
               (should
                (equal (limen-herdr-send-context entry)
                       (concat "Emacs context\nbuffer: *limen virtual*:2:0-2:11"
-                              "\nmode: fundamental-mode\nlive: `limen context`"
+                              "\nmode: fundamental-mode\nlive: `limen context` (snapshot), "
+                              "`limen context --section focus` (reaches Emacs)"
                               "\n\n```\nsecond line\n```")))
               (let ((transient-mark-mode t))
                 (goto-char (point-min))
@@ -230,7 +233,7 @@
                 (end-of-line)
                 (setq mark-active t)
                 (should (string-prefix-p
-                         "Emacs context\nbuffer: *limen virtual*:1:0-2:11\nmode: fundamental-mode\nlive: `limen context`\n\n```\nfirst line\nsecond line\n```"
+                         "Emacs context\nbuffer: *limen virtual*:1:0-2:11\nmode: fundamental-mode\nlive: `limen context` (snapshot), `limen context --section focus` (reaches Emacs)\n\n```\nfirst line\nsecond line\n```"
                          (limen-herdr-send-context entry)))))
             (with-current-buffer away
               (should-not (limen-herdr-send-context entry)))
@@ -240,7 +243,7 @@
                   'claude)
             (with-current-buffer inside
               (should (string-match-p
-                       "^live: `limen context`$"
+                       "^live: `limen context` (snapshot), `limen context --section focus` (reaches Emacs)$"
                        (limen-herdr-send-context entry))))))
       (dolist (buffer (list inside away internal))
         (when (buffer-live-p buffer) (kill-buffer buffer)))
@@ -273,7 +276,7 @@
             (with-current-buffer buffer
               (goto-char (point-min))
               (should (string-match-p
-                       "\\`Emacs context\nfile: noted.el:1:0-1:5\nmode: [a-z-]+\nannotations: review (1)\nlive: `limen context`\n"
+                       "\\`Emacs context\nfile: noted.el:1:0-1:5\nmode: [a-z-]+\nannotations: review (1)\nlive: `limen context` (snapshot), `limen context --section focus` (reaches Emacs)\n"
                        (limen-herdr-send-context entry))))))
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (unless (limen-session-closed-p integration)
@@ -397,15 +400,15 @@
                 (should (limen-herdr-push-context))
                 (should (equal offered '(codex)))
                 (should-not typed)
-                (let ((pending (gethash integration limen-hooks--pending)))
+                (let* ((pending (gethash integration limen-hooks--pending))
+                       (block (limen-hooks--render pending integration root)))
                   (should (equal (alist-get 'path pending) file))
                   (should (equal (alist-get 'text pending) "beta"))
-                  (should (equal (alist-get 'major_mode pending) "emacs-lisp-mode")))
-                (let ((block (limen-hooks--prompt-context integration root)))
+                  (should (equal (alist-get 'major_mode pending) "emacs-lisp-mode"))
                   (should (string-match-p "^file: push\\.el:2:0-2:4$" block))
                   (should (string-match-p "^mode: emacs-lisp-mode$" block))
                   (should (string-suffix-p "```\nbeta\n```" block)))
-                (should (zerop (hash-table-count limen-hooks--pending))))
+                (clrhash limen-hooks--pending))
               (cl-letf (((symbol-function 'limen-hooks-installed-p)
                          (lambda (_provider) nil)))
                 (should (limen-herdr-push-context))

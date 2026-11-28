@@ -109,11 +109,14 @@ by transcript."
        ("path" `((transcript_path . ,(alist-get 'value reference))))))))
 
 (defun limen-memex--refresh (buffer)
-  "Redraw BUFFER's transcript, unless it was killed while waiting."
+  "Redraw BUFFER's transcript, unless it was killed while waiting.
+A redraw memex cannot serve leaves the transcript as it was."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (setq limen-memex--timer nil))
-    (memex-view-refresh buffer)))
+    (condition-case nil
+        (memex-view-refresh buffer)
+      (memex-error nil))))
 
 (defun limen-memex--schedule (buffer)
   "Redraw BUFFER once `limen-memex-live-delay' passes without another event."

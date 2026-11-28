@@ -36,6 +36,10 @@
 
 (declare-function herdr-herd-dispatch "ext:herdr-herd" ())
 (declare-function herdr-herd-live-agents "ext:herdr-herd" (&optional session))
+(declare-function herdr-herd-live-agents-async "ext:herdr-herd"
+                  (callback &optional errback session))
+(declare-function herdr-prefetch-rounds "ext:herdr-core"
+                  (function callback &optional errback previous))
 (declare-function herdr-herd-of-entry "ext:herdr-herd" (entry))
 (declare-function herdr-herd-member-entries "ext:herdr-herd" (herd &optional agents))
 (declare-function herdr-herd-label "ext:herdr-herd" (herd))
@@ -169,9 +173,6 @@ Arrivals are announced like this; do not reply."
 (defvar limen-herd--prompts (make-hash-table :test #'equal)
   "The prompt each agent session is working on and whether it is herd traffic.")
 
-(defvar limen-herd--held (make-hash-table :test #'equal)
-  "Notices waiting for the hook context of each agent session.")
-
 (defvar limen-herd--overrides (make-hash-table :test #'equal)
   "Workspace labels mapped to `on' or `off', overriding the global setting.")
 
@@ -209,7 +210,13 @@ Arrivals are announced like this; do not reply."
   "The live agents herdr last reported, as (TIME . AGENTS), or nil.")
 
 (defvar limen-herd--fetched nil
-  "Non-nil once the current drain pass asked herdr for the live agents.")
+  "Non-nil once the current pass has had herdr's answer for the live agents.")
+
+(defvar limen-herd--requesting nil
+  "Non-nil while herdr is being asked for the live agents.")
+
+(defvar limen-herd--generation 0
+  "Count of resets, telling an answer for an earlier activation from a current one.")
 
 (defconst limen-herd--busy-delay 0.5
   "Seconds a drain that must ask herdr waits while the user is busy.")
@@ -291,10 +298,17 @@ Arrivals are announced like this; do not reply."
   "Return non-nil when agent entries ONE and OTHER run in the same pane."
   (equal (limen-herd--entry-key one) (limen-herd--entry-key other)))
 
+(defun limen-herd--remember-agents (asked agents)
+  "Make AGENTS, herdr's answer to a read sent at time ASKED, the snapshot.
+A snapshot from a read sent later stays."
+  (unless (and limen-herd--snapshot (>= (car limen-herd--snapshot) asked))
+    (setq limen-herd--snapshot (cons asked agents))))
+
 (defun limen-herd--fetch-agents ()
   "Ask herdr for the live agents of every session, remember and return them."
-  (let ((agents (with-temp-buffer (herdr-herd-live-agents))))
-    (setq limen-herd--snapshot (cons (float-time) agents))
+  (let* ((asked (float-time))
+         (agents (with-temp-buffer (herdr-herd-live-agents))))
+    (limen-herd--remember-agents asked agents)
     agents))
 
 (defun limen-herd--current-agents ()
@@ -303,17 +317,40 @@ Arrivals are announced like this; do not reply."
        (< (- (float-time) (car limen-herd--snapshot)) limen-herd-agents-max-age)
        (cdr limen-herd--snapshot)))
 
+(defun limen-herd--snapshot-agents ()
+  "Return the live agents herdr last reported, however old, or nil.
+`limen-herd--live-agents' serves them while
+`limen-herd--current-agents' finds them expired and
+`limen-herd--request-agents' refreshes them."
+  (cdr limen-herd--snapshot))
+
 (defun limen-herd--live-agents ()
-  "Return the live agents, asking herdr only when none serve."
+  "Return the live agents, asking herdr only when none serve.
+A drain serves expired ones while herdr is asked afresh, and pauses
+until herdr answers when there are none."
   (when (fboundp 'herdr-herd-live-agents)
     (or limen-herd--agents
         (setq limen-herd--agents (limen-herd--current-agents))
-        (limen-herd--refetch-agents))))
+        (when limen-herd--draining
+          (unless limen-herd--fetched
+            (limen-herd--request-agents))
+          (setq limen-herd--agents (limen-herd--snapshot-agents)))
+        (and (not limen-herd--fetched)
+             (limen-herd--refetch-agents)))))
 
 (defun limen-herd--refetch-agents ()
-  "Ask herdr for the live agents for the rest of this drain pass."
+  "Ask herdr for the live agents for the rest of this pass.
+Outside a drain this waits for the answer.  A drain pauses instead,
+to run the call again once herdr has settled."
   (setq limen-herd--fetched t
-        limen-herd--agents (limen-herd--fetch-agents)))
+        limen-herd--agents
+        (if limen-herd--draining
+            (progn
+              (limen-herd--request-agents)
+              (when limen-herd--requesting
+                (throw 'limen-herd--pause t))
+              (limen-herd--snapshot-agents))
+          (limen-herd--fetch-agents))))
 
 (defun limen-herd--agent-for (payload)
   "Return the live agent whose hook sent PAYLOAD, or nil.
@@ -375,15 +412,15 @@ AGENTS are the live agents and TEXT-FUNCTION makes the notice."
                       recipients)))))
 
 (defun limen-herd--whisper (member text)
-  "Add TEXT to the context MEMBER's next prompt or tool call carries."
-  (when-let* ((id (alist-get 'value (alist-get 'agent_session member))))
-    (puthash id (append (gethash id limen-herd--held) (list text))
-             limen-herd--held)))
+  "Add TEXT to the context MEMBER's next prompt or tool call carries.
+The runtime's owner holds it through `limen-hooks-hold-notice'; any
+other Emacs drops it, as the owner's herd holds the same notice."
+  (limen-hooks-hold-notice member text))
 
 (defun limen-herd--enqueue (function &rest arguments)
   "Call FUNCTION with ARGUMENTS once the current filter has returned.
-Calls run in the order they were queued.  One that waits on herdr lets
-the next hook in, which only adds to the queue the running drain empties."
+Calls run in the order they were queued.  One that needs herdr's live
+agents while none are known pauses the queue until herdr answers."
   (push (cons function arguments) limen-herd--queue)
   (unless (or limen-herd--draining limen-herd--queue-timer)
     (setq limen-herd--queue-timer (run-at-time 0 nil #'limen-herd--drain))))
@@ -403,24 +440,65 @@ A pass that would have to ask herdr waits while the user is busy."
          (limen-herd--input-busy-p))
     (setq limen-herd--queue-timer
           (run-at-time limen-herd--busy-delay nil #'limen-herd--drain)))
-   (t
-    (let ((limen-herd--draining t))
-      (while limen-herd--queue
-        (let ((calls (nreverse limen-herd--queue))
-              (limen-herd--agents nil)
-              (limen-herd--fetched nil)
-              (limen-herd--labels nil))
-          (setq limen-herd--queue nil)
-          (dolist (call calls)
-            (condition-case err
-                (apply (car call) (cdr call))
-              (error (message "Limen herd: %s" (error-message-string err)))))))))))
+   (t (limen-herd--run nil))))
+
+(defun limen-herd--run (fetched)
+  "Run the queued calls in queue order, sharing one set of live agents per pass.
+FETCHED non-nil means herdr has just answered, so no call waits for it
+again.  A call that must wait for herdr stops the run, and it and every
+later call stay queued for `limen-herd--resume'."
+  (let ((limen-herd--draining t)
+        (calls nil))
+    (when (catch 'limen-herd--pause
+            (while limen-herd--queue
+              (let ((limen-herd--agents nil)
+                    (limen-herd--fetched fetched)
+                    (limen-herd--labels nil))
+                (setq calls (nreverse limen-herd--queue)
+                      limen-herd--queue nil)
+                (while calls
+                  (condition-case err
+                      (apply (caar calls) (cdar calls))
+                    (error (message "Limen herd: %s" (error-message-string err))))
+                  (pop calls)))))
+      (setq limen-herd--queue (nconc limen-herd--queue (reverse calls))))))
+
+(defun limen-herd--request-agents ()
+  "Ask herdr for the live agents without waiting, unless already asking.
+The answer becomes the snapshot, and `limen-herd--resume' runs once the
+request settles: when herdr answers, and when the errback of the rounds
+that read the agents reports a failure.  An answer arriving after a
+reset changes nothing.  `limen-herd--current-agents' is the freshness
+test that decides whether a drain asks."
+  (when (and (not limen-herd--requesting)
+             (fboundp 'herdr-herd-live-agents-async))
+    (setq limen-herd--requesting t)
+    (let ((generation limen-herd--generation)
+          (asked (float-time)))
+      (herdr-herd-live-agents-async
+       (lambda (agents)
+         (when (eq generation limen-herd--generation)
+           (limen-herd--remember-agents asked agents)
+           (limen-herd--resume)))
+       (lambda (_error)
+         (when (eq generation limen-herd--generation)
+           (limen-herd--resume)))))))
+
+(defun limen-herd--resume ()
+  "Run the queued calls a drain paused at, in the order they were queued.
+The request for the live agents resumes the drain from its callback and
+from its errback alike."
+  (setq limen-herd--requesting nil)
+  (unless limen-herd--draining
+    (limen-herd--run t)))
 
 (defun limen-herd--broadcast (payload kind text-function &optional self)
   "Tell every audience of PAYLOAD's agent about its KIND event.
 TEXT-FUNCTION receives the sender's name and returns the herd notice.
-SELF is the sender's entry where the caller has it."
-  (when-let* ((agents (limen-herd--live-agents))
+SELF is the sender's entry where the caller has it.  A replayed PAYLOAD
+tells no one."
+  (when-let* (((not (alist-get 'replay payload)))
+              (agents (limen-herd--live-agents))
               (self (or self (limen-herd--agent-for payload)))
               (agents (limen-herd--live-agents)))
     (dolist (audience limen-herd-audiences)
@@ -431,16 +509,9 @@ SELF is the sender's entry where the caller has it."
           (dolist (member recipients)
             (funcall transport member text)))))))
 
-(defun limen-herd--take-held (id)
-  "Return every notice waiting for agent session ID as one text, forgetting it."
-  (when-let* ((held (gethash id limen-herd--held)))
-    (remhash id limen-herd--held)
-    (string-join held "\n")))
-
 (defun limen-herd--forget (id)
   "Drop everything kept for agent session ID."
-  (remhash id limen-herd--prompts)
-  (remhash id limen-herd--held))
+  (remhash id limen-herd--prompts))
 
 (defun limen-herd--finished-text (record payload)
   "Return the finished notice as a function of a name.
@@ -464,9 +535,7 @@ RECORD is the prompt the turn worked on and PAYLOAD the Stop hook's."
 
 (defun limen-herd--on-event (_provider payload _session _request)
   "Turn PROVIDER's hook PAYLOAD into notices for the agent's herd.
-Return the notices held for the agent where the answer carries context,
-or nil.  What talks
-to herdr is queued, so the hook answers without waiting on it."
+What talks to herdr is queued, so draining the event does not wait on it."
   (unless (member '(limen-herd--subscribe) limen-herd--queue)
     (limen-herd--enqueue #'limen-herd--subscribe))
   (let ((id (alist-get 'session_id payload)))
@@ -476,8 +545,7 @@ to herdr is queued, so the hook answers without waiting on it."
        (when (member (alist-get 'source payload) '("startup" "resume"))
          (limen-herd--enqueue #'limen-herd--broadcast
                               payload 'online
-                              (lambda (name) (format "%s is online." name))))
-       nil)
+                              (lambda (name) (format "%s is online." name)))))
       ("UserPromptSubmit"
        (limen-herd--hook-seen payload 'prompt)
        (let* ((prompt (alist-get 'prompt payload))
@@ -487,57 +555,60 @@ to herdr is queued, so the hook answers without waiting on it."
            (when-let* ((clipped (limen-herd--clip prompt limen-herd-prompt-length)))
              (limen-herd--enqueue #'limen-herd--broadcast
                                   payload 'prompt
-                                  (lambda (name) (format "%s started: \"%s\"." name clipped)))))
-         (and (alist-get 'context payload) (limen-herd--take-held id))))
-      ("PostToolUse"
-       (and (alist-get 'context payload) (limen-herd--take-held id)))
+                                  (lambda (name) (format "%s started: \"%s\"." name clipped)))))))
       ("Stop"
        (limen-herd--hook-seen payload 'finished)
        (let ((record (gethash id limen-herd--prompts)))
          (unless (or (eq (alist-get 'stop_hook_active payload) t) (cdr record))
            (limen-herd--enqueue #'limen-herd--broadcast
                                 payload 'finished
-                                (limen-herd--finished-text record payload))))
-       nil)
+                                (limen-herd--finished-text record payload)))))
       ("SessionEnd"
        (limen-herd--hook-seen payload 'exited)
        (limen-herd--enqueue #'limen-herd--broadcast
                             payload 'exited
                             (lambda (name)
                               (format "%s exited (%s)." name (or (alist-get 'reason payload) "ended"))))
-       (limen-herd--enqueue #'limen-herd--forget id)
-       nil))))
+       (limen-herd--enqueue #'limen-herd--forget id)))))
 
 ;;; Herdr state changes
 
 (defun limen-herd--subscribe ()
-  "Hear herdr's pane events from every session Emacs may talk to."
-  (when (featurep 'herdr-agent)
-    (dolist (session (herdr-all-sessions))
-      (condition-case nil
-          (let ((herdr-session session))
-            (herdr-agent--subscribe-if-live (herdr-server-key)))
-        (error nil)))))
+  "Hear herdr's pane events from every session Emacs may talk to.
+The running sessions are listed without waiting."
+  (when (and (featurep 'herdr-agent) (fboundp 'herdr-prefetch-rounds))
+    (let ((generation limen-herd--generation))
+      (herdr-prefetch-rounds
+       #'herdr-all-sessions
+       (lambda (sessions)
+         (when (eq generation limen-herd--generation)
+           (dolist (session sessions)
+             (condition-case nil
+                 (let ((herdr-session session))
+                   (herdr-agent--subscribe-if-live (herdr-server-key)))
+               (error nil)))))
+       #'ignore))))
 
 (defconst limen-herd--hook-lookback 10
   "Seconds before a herdr state change during which a hook counts as its report.")
 
 (defun limen-herd--seed ()
-  "Record the status herdr reports now for every live agent, telling nobody."
-  (when (fboundp 'herdr-herd-live-agents)
-    (condition-case nil
-        (dolist (entry (limen-herd--fetch-agents))
-          (when-let* ((key (limen-herd--entry-key entry)))
-            (puthash key (cons (alist-get 'agent_status entry) entry)
-                     limen-herd--states)))
-      (error nil))))
+  "Queue recording the status herdr reports for every live agent.
+Every call queued later runs after the recording, so no state change
+herdr reports meanwhile takes an agent already there for an arrival."
+  (limen-herd--enqueue #'limen-herd--record-states))
+
+(defun limen-herd--record-states ()
+  "Record the status of every live agent, telling nobody."
+  (dolist (entry (limen-herd--live-agents))
+    (when-let* ((key (limen-herd--entry-key entry)))
+      (puthash key (cons (alist-get 'agent_status entry) entry)
+               limen-herd--states))))
 
 (defun limen-herd--entry-for (key)
   "Return the live Herdr agent entry of the pane KEY names, or nil."
   (condition-case nil
-      (let ((limen-herd--agents nil)
-            (limen-herd--fetched nil))
-        (limen-herd--agent-for `((server . ,(car key)) (pane . ,(cdr key)))))
+      (limen-herd--agent-for `((server . ,(car key)) (pane . ,(cdr key))))
     (error nil)))
 
 (defun limen-herd--transition (previous status)
@@ -615,11 +686,13 @@ STARTED is when herdr reported the change."
           ((and (alist-get 'agent pane) (not (limen-herd--known-agent key)))
            (setq limen-herd--snapshot nil))))
        (when-let* ((status (alist-get 'agent_status pane)))
-         (limen-herd--observe server-key (alist-get 'pane_id pane) status))))
+         (limen-herd--enqueue #'limen-herd--observe
+                              server-key (alist-get 'pane_id pane) status))))
     ((or "pane.exited" "pane.closed")
      (when-let* ((key (limen-herd--pane-key server-key (alist-get 'pane_id data))))
        (limen-herd--drop-agent key))
-     (limen-herd--observe server-key (alist-get 'pane_id data) "done"))))
+     (limen-herd--enqueue #'limen-herd--observe
+                          server-key (alist-get 'pane_id data) "done"))))
 
 (defun limen-herd--on-sent (entry _text)
   "Mark the turn the herd prompt ENTRY just received as herd traffic."
@@ -633,8 +706,10 @@ STARTED is when herdr reported the change."
     (cancel-timer limen-herd--queue-timer))
   (setq limen-herd--queue nil
         limen-herd--queue-timer nil
-        limen-herd--snapshot nil)
-  (dolist (table (list limen-herd--prompts limen-herd--held
+        limen-herd--snapshot nil
+        limen-herd--requesting nil)
+  (cl-incf limen-herd--generation)
+  (dolist (table (list limen-herd--prompts
                        limen-herd--states limen-herd--hooked limen-herd--timers
                        limen-herd--chatter limen-herd--arrived))
     (clrhash table)))

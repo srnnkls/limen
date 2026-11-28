@@ -52,7 +52,9 @@ ln -s ~/.emacs.d/elpa/limen/bin/limen ~/.local/bin/limen
 ```
 
 The command reaches Emacs through `emacsclient`, so Emacs must run a server: `M-x server-start`,
-or `(server-start)` in your init file.
+or `(server-start)` in your init file. `limen hook` alone never calls it: it appends each event to
+its pane's log under the runtime root and answers from files Emacs published there ahead of time,
+so a busy or stopped Emacs never holds up a prompt.
 
 Pi and Oh My Pi load Limen through the two extensions in `extensions/`. Link them where those
 harnesses discover extensions, from the package directory:
@@ -160,6 +162,7 @@ The `limen` command line:
 | *adoption* | Emacs taking up an agent Herdr already runs, which gives it a session |
 | *attachment* | Emacs showing the terminal of an adopted agent |
 | *subscription* | a feature's claim on hook events, which decides what Limen installs |
+| *runtime root* | the directory each pane's hook appends its events to and reads Emacs's published answers from |
 
 ## Documentation
 
@@ -198,7 +201,9 @@ Where the code lives:
 - `limen-provider.el`: what Limen knows about each harness.
 - `limen-herdr.el`, `limen-herdr-claude.el`, `limen-herdr-transient.el`: the Herdr bridge,
   Claude Code adoption, the menu.
-- `limen-hooks.el`: hook answers, subscriptions, installation, context blocks and edit review.
+- `limen-hooks.el`, `limen-hooks-domain.el`, `limen-hooks-wire.el`: the hook transport (the
+  drained logs and the published answers), subscriptions, installation, context blocks and edit
+  review.
 - `limen-inbox.el`, `limen-herd.el`, `limen-model.el`, `limen-usage.el`, `limen-memex.el`: the
   features built on hook events.
 - `limen-message.el`, `limen-complete.el`: the Herdr message field.

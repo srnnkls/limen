@@ -6,8 +6,9 @@ answers. [GUIDE.md](../GUIDE.md#prompt-hooks) covers the features themselves.
 
 The names are Claude Code's. Claude Code and Codex send them natively; for Pi and Oh My Pi,
 `extensions/limen-hooks` translates the harness's events before it runs `limen hook <provider>`.
-`limen-hooks-output` adds `server` and `pane`, the Herdr server and pane the hook ran in, and
-hands the payload to every subscribed feature.
+The hook appends the payload to its pane's log and answers from files Emacs published ahead of
+time; Emacs drains the log, adds the fields below, and hands the payload to every subscribed
+feature.
 
 ## Fields of every event
 
@@ -17,6 +18,15 @@ hands the payload to every subscribed feature.
 | `session_id` | the harness's own id for the conversation |
 | `cwd` | the working directory the agent runs in |
 | `transcript_path` | the conversation file, when the harness writes one |
+
+Limen adds:
+
+| Field | Meaning |
+| --- | --- |
+| `server`, `pane` | the Herdr server and pane the hook ran in |
+| `ts` | the epoch seconds the hook appended the event at |
+| `replay` | non-nil for an event appended before this Emacs took over the runtime root |
+| `context` | non-nil for a `UserPromptSubmit` or turn-context event of an agent Limen answers, whether or not the hook printed context |
 
 ## The events
 
@@ -51,9 +61,12 @@ A feature claims events with one call:
 harness's tool matcher. `:provider-events` maps a harness to specs only it installs, for an event
 the others lack. Subscribing the same feature again replaces its specs.
 
-`:function` joins `limen-hooks-event-functions`. It is called for every answered event, not only
+`:function` joins `limen-hooks-event-functions`. It is called once per drained event, not only
 the subscribed ones, with the provider name, the payload, the resolved Limen session or nil, and
-the request. A string it returns for `UserPromptSubmit` follows the context block.
+the request. What it returns is ignored: the hook answered before Emacs read the event. A feature
+with something to tell the agent holds it with `limen-hooks-hold-notice`, and the pane's next
+prompt or turn-context hook prints it after the context block. A feature that acts on the world
+skips an event marked `replay`.
 
 Subscribing requests the missing hooks through `limen-hooks-request-install`, under the
 feature's name. Requests from the same command, or from startup, share one `y-or-n-p` per
@@ -81,14 +94,52 @@ A tool matcher lists names joined by `|`. Claude Code reads it as exact names, C
 
 ## The answer
 
-`SessionStart` and `UserPromptSubmit` are answered with
+The hook answers from the generation Emacs published for its pane, read whole from one
+directory, and only while that generation names a live Emacs:
+
+- `SessionStart` with the skill text.
+- `UserPromptSubmit` with the context block, its diff, or the unchanged line, as the pane's last
+  prompt calls for, followed by the held notices it claims.
+- An event the provider's `turn-context-events` name, such as Claude Code's `PostToolUse`, with
+  the held notices it claims.
+- `StatusLine`, which no harness emits, with `{"received":true}` once its line is appended.
+
+Context is answered as
 
 ```json
 {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "..."}}
 ```
 
-when there is context to add, and every other event with nothing. A harness that runs the hook
-natively injects the context itself; the Pi extension injects it as a message.
+and every other event with nothing. A harness that runs the hook natively injects the context
+itself; the Pi extension injects it as a message.
+
+## Delivery
+
+The hook and Emacs share the runtime root, `limen-hooks-runtime-directory`: `$LIMEN_RUNTIME_DIR`,
+else `$XDG_RUNTIME_DIR/limen`, else `${TMPDIR:-/tmp}/limen-$USER`, owned by the user with no group
+or other permissions. Each agent pane has `sessions/<key>/` there, keyed by `LIMEN_SESSION` or by
+the Herdr server and pane:
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `events.log` | the hook | one line per event, the request plus `ts` and what the hook answered |
+| `events.log.1` | Emacs, by renaming a drained `events.log` | the rotated log; a hook that opened it before the rename may still append to it, and Emacs drains it to its end before deleting it |
+| `payloads/` | the hook | payloads of `limen-hooks-spill-bytes` or more, each named in the line that carries it; removed once drained |
+| `cursor` | the hook | what the pane's last prompt carried |
+| `answers` | Emacs | a link to the current generation: `context`, `diff`, `unchanged`, `skill` and `meta` |
+| `notices/`, `claimed/` | Emacs, the hook | held notices, and those a hook claimed but has not yet printed |
+| `offset` | Emacs | how far the drain has read |
+
+The hook appends while the root holds `draining`, which the owning Emacs keeps while any
+subscription exists, and while the log is under `limen-hooks-log-cap`. Emacs drains each log on a
+file notification and every `limen-hooks-drain-interval` seconds, at most
+`limen-hooks-drain-batch` lines at a time, and runs the subscribers once per line in the order the
+pane's hooks ran. It republishes a generation whenever what the context block shows changes. One
+Emacs owns the root, recorded by the `owner` link; only it drains, publishes and holds notices,
+and the events appended before it took over reach the subscribers as `replay`.
+
+`limen context` without `--section`, run in an agent pane, prints the published block as
+`{"age":N,"context":"..."}`; with `--section`, or where nothing is published, it asks Emacs.
 
 ## Transports
 
@@ -102,7 +153,7 @@ natively injects the context itself; the Pi extension injects it as a message.
   harness discovers it, so an adopted pane answers hooks as a launched one does. The MCP diff
   tools come from a separate extension, `extensions/limen-mcp`.
 
-Both answer the same payload. `limen-hooks-providers` names every harness Limen answers;
+Both append the same payload. `limen-hooks-providers` names every harness Limen answers;
 `limen-hooks-installing-providers` names those whose settings Limen writes.
 
 ## Metadata tokens

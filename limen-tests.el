@@ -3,6 +3,7 @@
 (require 'ert)
 (require 'json)
 (require 'limen)
+(require 'limen-hooks)
 
 (defmacro limen-tests--with-registry (&rest body)
   (declare (indent 0) (debug t))
@@ -352,6 +353,26 @@
                       (base64-encode-string request t)))))
         (should (= status 2))
         (should (string-match-p "invalid_request" payload))))))
+
+(ert-deftest limen-server-dispatch-rejects-the-hook-method-as-unknown ()
+  (let* ((ran nil)
+         (limen-hooks-answer-unattached t)
+         (limen-hooks-event-functions (list (lambda (&rest _) (setq ran t) nil)))
+         (dispatch
+          (lambda (method)
+            (limen-tests--decode-dispatch
+             (limen-server-dispatch
+              (base64-encode-string
+               (json-serialize
+                `((version . 1) (method . ,method) (provider . "claude")
+                  (payload_base64
+                   . ,(base64-encode-string
+                       "{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"agent-1\"}"
+                       t))
+                  (cwd_base64 . ,(base64-encode-string default-directory t))))
+               t))))))
+    (should (equal (funcall dispatch "hook") (funcall dispatch "no-such-method")))
+    (should-not ran)))
 
 (ert-deftest limen-open-session-replaces-the-session-at-its-pane ()
   (let* ((limen--sessions (make-hash-table :test #'eq))
@@ -1552,24 +1573,108 @@
                   (should (string-match-p "expected-tick\\|focus" output)))))))
       (delete-directory directory t))))
 
-(ert-deftest limen-launcher-hook-frames-the-payload-and-never-fails ()
+(defun limen-tests--launcher ()
+  "Return the file name of the `limen' launcher under test."
+  (expand-file-name "bin/limen"
+                    (file-name-directory (locate-library "limen-tests"))))
+
+(defun limen-tests--hook-environment (work)
+  "Return the environment a hook runs in under WORK.
+The runtime root is WORK's `root', no session variable is inherited, and
+`emacsclient' is a script that leaves WORK's `emacsclient-ran' behind."
+  (let ((client (expand-file-name "emacsclient" work)))
+    (unless (file-exists-p client)
+      (with-temp-file client
+        (insert "#!/bin/sh\n: > \"$0-ran\"\n"))
+      (set-file-modes client #o700))
+    (list (concat "LIMEN_RUNTIME_DIR=" (expand-file-name "root" work))
+          (concat "EMACSCLIENT=" client)
+          "LIMEN_SESSION" "HERDR_ENV" "HERDR_SOCKET_PATH" "HERDR_PANE_ID")))
+
+(defun limen-tests--hook-run (work environment payload)
+  "Run `limen hook claude' in WORK on PAYLOAD with ENVIRONMENT added.
+Return its exit status and everything it printed."
+  (let ((input (make-temp-file (expand-file-name "payload" work) nil nil payload))
+        (default-directory (file-name-as-directory work)))
+    (unwind-protect
+        (let ((process-environment
+               (append environment (limen-tests--hook-environment work)
+                       process-environment)))
+          (with-temp-buffer
+            (cons (process-file (limen-tests--launcher) input t nil
+                                "hook" "claude")
+                  (buffer-string))))
+      (delete-file input))))
+
+(defun limen-tests--hook-root (work)
+  "Make WORK's runtime root, private, draining at 16 MiB and alive now."
+  (let ((root (expand-file-name "root" work)))
+    (make-directory root)
+    (set-file-modes root #o700)
+    (with-temp-file (expand-file-name "draining" root) (insert "16777216\n"))
+    (with-temp-file (expand-file-name "alive" root)
+      (insert (format "%d\n" (floor (float-time)))))
+    root))
+
+(defun limen-tests--hook-lines (directory)
+  "Return the lines of DIRECTORY's `events.log', each parsed as an alist."
+  (let ((log (expand-file-name "events.log" directory)))
+    (when (file-exists-p log)
+      (with-temp-buffer
+        (insert-file-contents-literally log)
+        (mapcar (lambda (line) (json-parse-string line :object-type 'alist))
+                (split-string (buffer-string) "\n" t))))))
+
+(defun limen-tests--hook-meta (&rest overrides)
+  "Return `meta' text naming this Emacs live at version 4 with base 4.
+OVERRIDES is a plist of fields replacing those defaults."
+  (let ((fields
+         (copy-tree
+          `(pid ,(emacs-pid)
+            start ,(let ((process-environment
+                          (cons "LC_ALL=C" process-environment)))
+                     (string-trim
+                      (car (process-lines "ps" "-o" "lstart=" "-p"
+                                          (number-to-string (emacs-pid))))))
+            instance "4242-1700000000" version 4 base 4 pending ""
+            published_at ,(floor (float-time)) context "yes" repeat 3
+            spill 65536 turn_claude "PostToolUse"))))
+    (cl-loop for (key value) on overrides by #'cddr
+             do (setf (plist-get fields key) value))
+    (cl-loop for (key value) on fields by #'cddr
+             concat (format "%s=%s\n" key value))))
+
+(defun limen-tests--hook-publish (directory name files)
+  "Make generation NAME of DIRECTORY hold FILES and point `answers' at it.
+FILES maps each file name to its contents."
+  (let ((generation (expand-file-name name directory)))
+    (make-directory generation t)
+    (pcase-dolist (`(,file . ,contents) files)
+      (with-temp-file (expand-file-name file generation) (insert contents)))
+    (make-symbolic-link name (expand-file-name "answers" directory) t)))
+
+(defun limen-tests--hook-context (output event)
+  "Return the additionalContext OUTPUT answers EVENT with, nil for no output."
+  (unless (string-empty-p output)
+    (let ((answer (alist-get 'hookSpecificOutput
+                             (json-parse-string (string-trim output)
+                                                :object-type 'alist))))
+      (should (equal (alist-get 'hookEventName answer) event))
+      (alist-get 'additionalContext answer))))
+
+(ert-deftest limen-launcher-hook-stays-silent-outside-a-session ()
   (let* ((directory (make-temp-file "limen-hook-cli" t))
          (client (expand-file-name "emacsclient" directory))
          (capture (expand-file-name "expression" directory))
          (payload-file (expand-file-name "payload.json" directory))
-         (launcher (expand-file-name
-                    "bin/limen"
-                    (file-name-directory (locate-library "limen-tests"))))
+         (launcher (limen-tests--launcher))
          (payload "{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"hi\"}")
-         (output "{\"hookSpecificOutput\":{\"additionalContext\":\"Emacs context\"}}")
-         (response (format "\"0:%s\"\n" (base64-encode-string output t))))
+         (response "*ERROR*: Cannot open load file: limen\n"))
     (unwind-protect
         (progn
           (with-temp-file payload-file (insert payload))
           (with-temp-file client
             (insert "#!/bin/sh\nprintf '%s' \"$2\" > \"$LIMEN_CAPTURE\"\n"
-                    "[ -z \"$LIMEN_FAIL\" ] || exit 1\n"
-                    "[ -z \"$LIMEN_SLOW\" ] || sleep 5\n"
                     "printf '%s' \"$LIMEN_RESPONSE\"\n"))
           (set-file-modes client #o700)
           (cl-labels
@@ -1580,94 +1685,30 @@
                                 (list (concat "EMACSCLIENT=" client)
                                       (concat "LIMEN_CAPTURE=" capture)
                                       (concat "LIMEN_RESPONSE=" response)
-                                      "LIMEN_SESSION" "HERDR_ENV" "LIMEN_FAIL"
-                                      "LIMEN_SLOW" "HERDR_SOCKET_PATH" "HERDR_PANE_ID")
+                                      (concat "LIMEN_RUNTIME_DIR=" directory)
+                                      "LIMEN_SESSION" "HERDR_ENV"
+                                      "HERDR_SOCKET_PATH" "HERDR_PANE_ID")
                                 process-environment)))
                    (with-temp-buffer
                      (cons (apply #'process-file launcher payload-file t nil arguments)
-                           (buffer-string)))))
-               (captured ()
-                 (with-temp-buffer
-                   (insert-file-contents capture)
-                   (should (re-search-forward
-                            "(limen-server-dispatch \\\"\\([A-Za-z0-9+/=]+\\)\\\")"
-                            nil t))
-                   (should (string-match-p "(require 'limen-hooks nil t)"
-                                           (buffer-string)))
-                   (json-parse-string
-                    (decode-coding-string
-                     (base64-decode-string (match-string 1)) 'utf-8)
-                    :object-type 'alist)))
-               (decoded (value)
-                 (decode-coding-string (base64-decode-string value) 'utf-8)))
-            (pcase-let ((`(,status . ,text)
-                         (run '("LIMEN_SESSION=limen-1") "hook" "claude")))
-              (should (= status 0))
-              (should (equal (string-trim text) output))
-              (let ((request (captured)))
-                (should (equal (alist-get 'method request) "hook"))
-                (should (equal (alist-get 'provider request) "claude"))
-                (should (equal (decoded (alist-get 'session_base64 request))
-                               "limen-1"))
-                (should (equal (decoded (alist-get 'payload_base64 request))
-                               payload))
-                (should (equal (decoded (alist-get 'server_base64 request)) ""))
-                (should (equal (decoded (alist-get 'pane_base64 request)) ""))))
-            (pcase-let ((`(,status . ,text)
-                         (run '("HERDR_ENV=1" "HERDR_SOCKET_PATH=/tmp/h.sock"
-                                "HERDR_PANE_ID=%7")
-                              "hook" "codex")))
-              (should (= status 0))
-              (should (equal (string-trim text) output))
-              (let ((request (captured)))
-                (should (equal (decoded (alist-get 'session_base64 request)) ""))
-                (should (equal (decoded (alist-get 'server_base64 request))
-                               "/tmp/h.sock"))
-                (should (equal (decoded (alist-get 'pane_base64 request)) "%7"))))
+                           (buffer-string))))))
             (pcase-let ((`(,status . ,text) (run nil "hook" "claude")))
               (should (= status 0))
               (should (equal text ""))
-              (should-not (file-exists-p capture)))
+              (should-not (file-exists-p capture))
+              (should-not (file-exists-p (expand-file-name "sessions" directory))))
             (pcase-let ((`(,status . ,text)
-                         (run '("LIMEN_SESSION=limen-1" "LIMEN_FAIL=1")
-                              "hook" "claude")))
-              (should (= status 0))
-              (should (equal text "")))
-            (let ((started (float-time)))
-              (pcase-let ((`(,status . ,text)
-                           (run '("LIMEN_SESSION=limen-1" "LIMEN_SLOW=1"
-                                  "LIMEN_HOOK_TIMEOUT=1")
-                                "hook" "claude")))
-                (should (= status 0))
-                (should (equal text ""))
-                (should (< (- (float-time) started) 4))))
-            (let ((response "*ERROR*: Cannot open load file: limen\n"))
-              (pcase-let ((`(,status . ,text)
-                           (run (list "LIMEN_SESSION=limen-1"
-                                      (concat "LIMEN_RESPONSE=" response))
-                                "hook" "claude")))
-                (should (= status 0))
-                (should (equal text "")))
-              (pcase-let ((`(,status . ,text)
-                           (let ((process-environment
-                                  (append (list (concat "EMACSCLIENT=" client)
-                                                (concat "LIMEN_CAPTURE=" capture)
-                                                (concat "LIMEN_RESPONSE=" response))
-                                          process-environment)))
-                             (with-temp-buffer
-                               (cons (process-file launcher nil '(t t) nil "focus")
-                                     (buffer-string))))))
-                (should (= status 5))
-                (should (string-match-p "Emacs answered Cannot open load file"
-                                        text))))
-            (let ((response (format "\"3:%s\"\n"
-                                    (base64-encode-string "{\"ok\":false}" t))))
-              (pcase-let ((`(,status . ,text)
-                           (run (list "LIMEN_SESSION=limen-1"
-                                      (concat "LIMEN_RESPONSE=" response))
-                                "hook" "claude")))
-                (should (= status 0))
-                (should (equal text ""))))
+                         (let ((process-environment
+                                (append (list (concat "EMACSCLIENT=" client)
+                                              (concat "LIMEN_CAPTURE=" capture)
+                                              (concat "LIMEN_RESPONSE=" response))
+                                        process-environment)))
+                           (with-temp-buffer
+                             (cons (process-file launcher nil '(t t) nil "focus")
+                                   (buffer-string))))))
+              (should (= status 5))
+              (should (string-match-p "Emacs answered Cannot open load file"
+                                      text)))
             (pcase-let ((`(,status . ,_) (run '("LIMEN_SESSION=limen-1")
                                               "hook" "cursor")))
               (should (= status 2)))
@@ -1675,6 +1716,432 @@
               (should (= status 0))
               (should (string-match-p "LIMEN_SESSION" text)))))
       (delete-directory directory t))))
+
+(ert-deftest limen-launcher-hook-appends-each-event-whole-to-its-directory ()
+  (let* ((work (make-temp-file "limen-hook-append" t))
+         (root (limen-tests--hook-root work))
+         (sessions (expand-file-name "sessions" root))
+         (stop "{\"hook_event_name\":\"Stop\"}"))
+    (unwind-protect
+        (cl-labels
+            ((encode (text)
+               (let ((encoded (base64-encode-string text t)))
+                 (pcase-dolist (`(,from . ,to) '((?/ . ?_) (?+ . ?-) (?= . ?.)))
+                   (setq encoded (subst-char-in-string from to encoded)))
+                 encoded)))
+          (let ((started (floor (float-time))))
+            (pcase-dolist (`(,session . ,key)
+                           '(("limen-1" . "s-bGltZW4tMQ..")
+                             ("limen-1?>???" . "s-bGltZW4tMT8-Pz8_")))
+              (should (equal (limen-hooks--directory-key session nil nil) key))
+              (should (equal (limen-tests--hook-run
+                              work (list (concat "LIMEN_SESSION=" session)) stop)
+                             '(0 . "")))
+              (let ((lines (limen-tests--hook-lines
+                            (expand-file-name key sessions))))
+                (should (= (length lines) 1))
+                (let ((line (car lines)))
+                  (should (equal (alist-get 'method line) "hook"))
+                  (should (equal (alist-get 'provider line) "claude"))
+                  (should (equal (base64-decode-string
+                                  (alist-get 'session_base64 line))
+                                 session))
+                  (should (equal (base64-decode-string
+                                  (alist-get 'payload_base64 line))
+                                 stop))
+                  (should (integerp (alist-get 'ts line)))
+                  (should (<= started (alist-get 'ts line)
+                              (floor (float-time))))))))
+          (let* ((real (expand-file-name "real" work))
+                 (link (expand-file-name "link" work))
+                 (socket (concat link "/h.sock"))
+                 (herdr (list "HERDR_ENV=1" (concat "HERDR_SOCKET_PATH=" socket)
+                              "HERDR_PANE_ID=%7")))
+            (make-directory real)
+            (make-symbolic-link real link)
+            (let ((key (limen-hooks--directory-key nil socket "%7")))
+              (should (equal key (concat "h-" (encode (concat (file-truename real) "/h.sock"))
+                                         "-JTc.")))
+              (should (equal (limen-tests--hook-run work herdr stop) '(0 . "")))
+              (should (= (length (limen-tests--hook-lines
+                                  (expand-file-name key sessions)))
+                         1)))
+            (let ((key (limen-hooks--directory-key "limen-2" socket "%7")))
+              (should (equal key "s-bGltZW4tMg.."))
+              (should (equal (limen-tests--hook-run
+                              work (cons "LIMEN_SESSION=limen-2" herdr) stop)
+                             '(0 . "")))
+              (should (= (length (limen-tests--hook-lines
+                                  (expand-file-name key sessions)))
+                         1))))
+          (let* ((payloads
+                  (mapcar (lambda (index)
+                            (let ((size (1+ (/ (* index (1- (* 300 1024))) 49)))
+                                  (prefix (number-to-string index)))
+                              (concat prefix
+                                      (make-string
+                                       (max 0 (- size (length prefix))) ?a))))
+                          (number-sequence 0 49)))
+                 (inputs
+                  (seq-map-indexed
+                   (lambda (payload index)
+                     (let ((file (expand-file-name (format "concurrent-%d" index)
+                                                   work)))
+                       (with-temp-file file (insert payload))
+                       file))
+                   payloads))
+                 (directory (expand-file-name "s-aGVyZC0x" sessions))
+                 (process-environment
+                  (append (cons "LIMEN_SESSION=herd-1"
+                                (limen-tests--hook-environment work))
+                          process-environment))
+                 spilled recovered)
+            (should (zerop (apply #'call-process "sh" nil nil nil "-c"
+                                  (concat "launcher=$1; shift; "
+                                          "for payload in \"$@\"; do "
+                                          "\"$launcher\" hook claude < \"$payload\" & "
+                                          "done; wait")
+                                  "sh" (limen-tests--launcher) inputs)))
+            (let* ((log (expand-file-name "events.log" directory))
+                   (text (if (file-exists-p log)
+                             (with-temp-buffer
+                               (insert-file-contents-literally log)
+                               (buffer-string))
+                           ""))
+                   (lines (split-string text "\n" t)))
+              (should (string-suffix-p "\n" text))
+              (should (= (length lines) 50))
+              (dolist (line lines)
+                (should (< (string-bytes line) 65536))
+                (let* ((request (json-parse-string line :object-type 'alist))
+                       (file (alist-get 'payload_file request)))
+                  (push (if file
+                            (let ((path (expand-file-name file directory)))
+                              (should (file-in-directory-p
+                                       path (expand-file-name "payloads" directory)))
+                              (should-not (member path spilled))
+                              (push path spilled)
+                              (with-temp-buffer
+                                (insert-file-contents-literally path)
+                                (buffer-string)))
+                          (base64-decode-string
+                           (alist-get 'payload_base64 request)))
+                        recovered)))
+              (should spilled)
+              (should (equal (sort recovered #'string<)
+                             (sort (copy-sequence payloads) #'string<)))))
+          (should-not (file-exists-p (expand-file-name "emacsclient-ran" work))))
+      (delete-directory work t))))
+
+(ert-deftest limen-launcher-hook-answers-from-the-published-generation ()
+  (let* ((work (make-temp-file "limen-hook-answer" t))
+         (root (limen-tests--hook-root work))
+         (directory (expand-file-name "sessions/s-bGltZW4tMQ.." root))
+         (cursor (expand-file-name "cursor" directory))
+         (generations 0))
+    (make-directory directory t)
+    (unwind-protect
+        (cl-labels
+            ((publish (&rest meta)
+               (limen-tests--hook-publish
+                directory
+                (format "answers.4242-1700000000.%d" (cl-incf generations))
+                `(("context" . "WHOLE\\nblock")
+                  ("diff" . "DIFF")
+                  ("unchanged" . "UNCHANGED")
+                  ("skill" . "SKILL \\\"text\\\"")
+                  ("meta" . ,(apply #'limen-tests--hook-meta meta)))))
+             (run (event)
+               (pcase-let ((`(,status . ,output)
+                            (limen-tests--hook-run
+                             work '("LIMEN_SESSION=limen-1")
+                             (format "{\"hook_event_name\": \"%s\",\"prompt\":\"hi\"}"
+                                     event))))
+                 (should (= status 0))
+                 output))
+             (prompt (from)
+               (with-temp-file cursor (insert from "\n"))
+               (limen-tests--hook-context (run "UserPromptSubmit")
+                                          "UserPromptSubmit"))
+             (cursor-text ()
+               (with-temp-buffer
+                 (insert-file-contents cursor)
+                 (string-trim (buffer-string))))
+             (answered ()
+               (alist-get 'answered
+                          (car (last (limen-tests--hook-lines directory))))))
+          (publish)
+          (should (equal (prompt "4242-1700000000 4 0") "UNCHANGED"))
+          (should (equal (cursor-text) "4242-1700000000 4 1"))
+          (should (equal (answered) "4242-1700000000 4 unchanged 1"))
+          (publish 'version 5)
+          (should (equal (prompt "4242-1700000000 4 0") "DIFF"))
+          (should (equal (cursor-text) "4242-1700000000 5 1"))
+          (should (equal (answered) "4242-1700000000 5 diff 1"))
+          (publish 'version 5 'base 3)
+          (should (equal (prompt "4242-1700000000 4 0") "WHOLE\nblock"))
+          (should (equal (cursor-text) "4242-1700000000 5 0"))
+          (should (equal (answered) "4242-1700000000 5 whole 0"))
+          (publish)
+          (should (equal (prompt "4242-1700000000 4 3") "WHOLE\nblock"))
+          (publish 'pending 5)
+          (should (equal (prompt "4242-1700000000 4 0") "WHOLE\nblock"))
+          (publish)
+          (should (equal (prompt "4141-1600000000 4 0") "WHOLE\nblock"))
+          (publish 'context "no")
+          (should-not (prompt "4242-1700000000 4 0"))
+          (should (equal (cursor-text) "4242-1700000000 4 0"))
+          (should (equal (answered) "- 0 none 0"))
+          (publish)
+          (should (equal (limen-tests--hook-context (run "SessionStart")
+                                                    "SessionStart")
+                         "SKILL \"text\""))
+          (with-temp-file (expand-file-name "alive" root)
+            (insert (format "%d\n" (- (floor (float-time)) 100))))
+          (let ((context (prompt "4242-1700000000 4 0")))
+            (should (string-prefix-p "UNCHANGED" context))
+            (should (string-match "Emacs context is \\([0-9]+\\) s old\\.\\'"
+                                  context))
+            (should (<= 100 (string-to-number (match-string 1 context)) 130)))
+          (publish 'start "Thu Jan  1 00:00:00 1970")
+          (let ((count (length (limen-tests--hook-lines directory))))
+            (should-not (prompt "4242-1700000000 4 0"))
+            (should (equal (cursor-text) "4242-1700000000 4 0"))
+            (should (equal (answered) "- 0 none 0"))
+            (should (eq (alist-get 'received
+                                   (json-parse-string
+                                    (string-trim (run "StatusLine"))
+                                    :object-type 'alist))
+                        t))
+            (should (= (length (limen-tests--hook-lines directory))
+                       (+ count 2))))
+          (should-not (file-exists-p (expand-file-name "emacsclient-ran" work))))
+      (delete-directory work t))))
+
+(ert-deftest limen-launcher-context-answers-from-the-published-generation ()
+  (let* ((work (make-temp-file "limen-context-cli" t))
+         (root (limen-tests--hook-root work))
+         (directory (expand-file-name "sessions/s-bGltZW4tMQ.." root))
+         (client (expand-file-name "client" work))
+         (capture (expand-file-name "expression" work))
+         (reply "{\"version\":1,\"ok\":true,\"result\":{\"from\":\"emacs\"}}")
+         (then (- (floor (float-time)) 100)))
+    (make-directory directory t)
+    (with-temp-file client
+      (insert "#!/bin/sh\nprintf '%s' \"$2\" > \"$LIMEN_CAPTURE\"\n"
+              "printf '\"0:%s\"\\n' \"$LIMEN_RESPONSE\"\n"))
+    (set-file-modes client #o700)
+    (with-temp-file (expand-file-name "alive" root)
+      (insert (format "%d\n" then)))
+    (unwind-protect
+        (cl-labels
+            ((publish (&rest meta)
+               (limen-tests--hook-publish
+                directory "answers.4242-1700000000.1"
+                `(("context" . "WHOLE\\nblock \\\"q\\\"")
+                  ("diff" . "DIFF")
+                  ("unchanged" . "UNCHANGED")
+                  ("skill" . "SKILL")
+                  ("meta" . ,(apply #'limen-tests--hook-meta
+                                    'published_at then meta)))))
+             (run (environment &rest arguments)
+               (when (file-exists-p capture) (delete-file capture))
+               (let ((process-environment
+                      (append environment
+                              (list (concat "LIMEN_RUNTIME_DIR=" root)
+                                    (concat "EMACSCLIENT=" client)
+                                    (concat "LIMEN_CAPTURE=" capture)
+                                    (concat "LIMEN_RESPONSE="
+                                            (base64-encode-string reply t))
+                                    "LIMEN_SESSION" "HERDR_ENV"
+                                    "HERDR_SOCKET_PATH" "HERDR_PANE_ID")
+                              process-environment)))
+                 (with-temp-buffer
+                   (should (= (apply #'process-file (limen-tests--launcher)
+                                     nil t nil "context" arguments)
+                              0))
+                   (json-parse-string (string-trim (buffer-string))
+                                      :object-type 'alist))))
+             (asked ()
+               (should (file-exists-p capture))
+               (with-temp-buffer
+                 (insert-file-contents capture)
+                 (should (re-search-forward
+                          "(limen-server-dispatch \\\"\\([A-Za-z0-9+/=]+\\)\\\")"
+                          nil t))
+                 (let ((request (json-parse-string
+                                 (base64-decode-string (match-string 1))
+                                 :object-type 'alist)))
+                   (should (equal (alist-get 'operation request) "context.get"))
+                   (alist-get 'arguments request)))))
+          (publish)
+          (let ((answer (run '("LIMEN_SESSION=limen-1"))))
+            (should (equal (alist-get 'context answer) "WHOLE\nblock \"q\""))
+            (should (equal (sort (mapcar #'car answer) #'string<) '(age context)))
+            (should (integerp (alist-get 'age answer)))
+            (should (<= 100 (alist-get 'age answer) 130))
+            (should-not (file-exists-p capture)))
+          (let ((answer (run '("LIMEN_SESSION=limen-1") "--section" "focus")))
+            (should (equal answer (json-parse-string reply :object-type 'alist)))
+            (should (equal (alist-get 'sections (asked)) ["focus"])))
+          (should (equal (run nil) (json-parse-string reply :object-type 'alist)))
+          (should-not (asked))
+          (should (equal (run '("LIMEN_SESSION=limen-2"))
+                         (json-parse-string reply :object-type 'alist)))
+          (should-not (asked))
+          (publish 'start "Thu Jan  1 00:00:00 1970")
+          (should (equal (run '("LIMEN_SESSION=limen-1"))
+                         (json-parse-string reply :object-type 'alist)))
+          (should-not (asked)))
+      (delete-directory work t))))
+
+(ert-deftest limen-launcher-context-asks-emacs-when-the-generation-holds-no-context ()
+  "A live generation whose `meta' says context=no is no snapshot:
+`limen context' asks Emacs through context.get."
+  (let* ((work (make-temp-file "limen-context-cli" t))
+         (root (limen-tests--hook-root work))
+         (directory (expand-file-name "sessions/s-bGltZW4tMQ.." root))
+         (client (expand-file-name "client" work))
+         (capture (expand-file-name "expression" work))
+         (reply "{\"version\":1,\"ok\":true,\"result\":{\"from\":\"emacs\"}}"))
+    (make-directory directory t)
+    (with-temp-file client
+      (insert "#!/bin/sh\nprintf '%s' \"$2\" > \"$LIMEN_CAPTURE\"\n"
+              "printf '\"0:%s\"\\n' \"$LIMEN_RESPONSE\"\n"))
+    (set-file-modes client #o700)
+    (limen-tests--hook-publish
+     directory "answers.4242-1700000000.1"
+     `(("context" . "STALE")
+       ("meta" . ,(limen-tests--hook-meta 'context "no"))))
+    (unwind-protect
+        (let ((process-environment
+               (append (list "LIMEN_SESSION=limen-1"
+                             (concat "LIMEN_RUNTIME_DIR=" root)
+                             (concat "EMACSCLIENT=" client)
+                             (concat "LIMEN_CAPTURE=" capture)
+                             (concat "LIMEN_RESPONSE="
+                                     (base64-encode-string reply t))
+                             "HERDR_ENV" "HERDR_SOCKET_PATH" "HERDR_PANE_ID")
+                       process-environment)))
+          (with-temp-buffer
+            (should (= (process-file (limen-tests--launcher) nil t nil "context") 0))
+            (should (equal (json-parse-string (string-trim (buffer-string))
+                                              :object-type 'alist)
+                           (json-parse-string reply :object-type 'alist))))
+          (with-temp-buffer
+            (insert-file-contents capture)
+            (should (re-search-forward
+                     "(limen-server-dispatch \\\"\\([A-Za-z0-9+/=]+\\)\\\")" nil t))
+            (should (equal (alist-get 'operation
+                                      (json-parse-string
+                                       (base64-decode-string (match-string 1))
+                                       :object-type 'alist))
+                           "context.get"))))
+      (delete-directory work t))))
+
+(ert-deftest limen-launcher-hook-claims-notices-only-for-an-appended-event ()
+  (let* ((work (make-temp-file "limen-hook-notice" t))
+         (root (limen-tests--hook-root work))
+         (draining (expand-file-name "draining" root))
+         (directory (expand-file-name "sessions/s-bGltZW4tMQ.." root))
+         (cursor (expand-file-name "cursor" directory))
+         (notices (expand-file-name "notices" directory))
+         (claimed (expand-file-name "claimed" directory))
+         (prompt "{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"hi\"}")
+         (status-line "{\"hook_event_name\":\"StatusLine\"}"))
+    (make-directory notices t)
+    (unwind-protect
+        (cl-labels
+            ((hold (&rest texts)
+               (let ((counter 0))
+                 (dolist (text texts)
+                   (with-temp-file (expand-file-name
+                                    (format "1700000000.%010d" (cl-incf counter))
+                                    notices)
+                     (insert text)))))
+             (held () (directory-files notices nil "\\`[^.]"))
+             (claims ()
+               (and (file-directory-p claimed)
+                    (directory-files claimed nil "\\`[^.]")))
+             (run (payload &rest environment)
+               (limen-tests--hook-run work (or environment '("LIMEN_SESSION=limen-1"))
+                                      payload))
+             (cursor-text ()
+               (with-temp-buffer
+                 (insert-file-contents cursor)
+                 (buffer-string))))
+          (with-temp-file cursor (insert "4242-1700000000 4 0\n"))
+          (limen-tests--hook-publish
+           directory "answers.4242-1700000000.1"
+           `(("context" . "WHOLE") ("diff" . "DIFF") ("unchanged" . "UNCHANGED")
+             ("skill" . "SKILL") ("meta" . ,(limen-tests--hook-meta))))
+          (hold "first \\\"one\\\"" "second")
+          (let ((input (expand-file-name "turn" work))
+                (outputs (list (expand-file-name "turn-1" work)
+                               (expand-file-name "turn-2" work))))
+            (with-temp-file input
+              (insert "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Read\"}"))
+            (let ((process-environment
+                   (append (cons "LIMEN_SESSION=limen-1"
+                                 (limen-tests--hook-environment work))
+                           process-environment)))
+              (should (zerop (apply #'call-process "sh" nil nil nil "-c"
+                                    (concat "\"$1\" hook claude < \"$2\" > \"$3\" & "
+                                            "\"$1\" hook claude < \"$2\" > \"$4\" & "
+                                            "wait")
+                                    "sh" (limen-tests--launcher) input outputs))))
+            (should (equal (sort (mapcan
+                                  (lambda (output)
+                                    (when-let* ((context
+                                                 (limen-tests--hook-context
+                                                  (with-temp-buffer
+                                                    (insert-file-contents output)
+                                                    (buffer-string))
+                                                  "PostToolUse")))
+                                      (split-string context "\n\n")))
+                                  outputs)
+                                 #'string<)
+                           '("first \"one\"" "second"))))
+          (should-not (held))
+          (should-not (claims))
+          (hold "third")
+          (should (equal (run "{\"hook_event_name\":\"Stop\"}") '(0 . "")))
+          (should (equal (held) '("1700000000.0000000001")))
+          (hold "third" "fourth")
+          (pcase-let ((`(,status . ,output) (run prompt)))
+            (should (= status 0))
+            (should (equal (limen-tests--hook-context output "UserPromptSubmit")
+                           "UNCHANGED\n\nthird\n\nfourth")))
+          (should-not (held))
+          (hold "fifth")
+          (let ((lines (length (limen-tests--hook-lines directory)))
+                (sessions (directory-files (expand-file-name "sessions" root)))
+                (from (cursor-text)))
+            (dolist (stop-appending
+                     (list (lambda () (delete-file draining))
+                           (lambda ()
+                             (with-temp-file draining (insert "64\n")))
+                           (lambda ()
+                             (with-temp-file draining (insert "16777216\n"))
+                             (set-file-modes root #o770))))
+              (funcall stop-appending)
+              (should (equal (run prompt) '(0 . "")))
+              (should (equal (run status-line) '(0 . "")))
+              (should (equal (held) '("1700000000.0000000001")))
+              (should-not (claims))
+              (should (= (length (limen-tests--hook-lines directory)) lines))
+              (should (equal (cursor-text) from)))
+            (set-file-modes root #o700)
+            (should (equal (run status-line "HERDR_ENV=1"
+                                "HERDR_SOCKET_PATH=/tmp/h.sock")
+                           '(0 . "")))
+            (should (equal (directory-files (expand-file-name "sessions" root))
+                           sessions))
+            (should (equal (limen-tests--hook-context (cdr (run prompt))
+                                                      "UserPromptSubmit")
+                           "UNCHANGED\n\nfifth"))))
+      (set-file-modes root #o700)
+      (delete-directory work t))))
 
 (ert-deftest limen-buffer-open-preserves-retargeted-owned-buffer ()
   (limen-tests--with-registry

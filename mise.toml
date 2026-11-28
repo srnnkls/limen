@@ -1,5 +1,6 @@
 [tools]
 node = "latest"
+shellcheck = "0.11.0"
 
 [tasks.install-extensions]
 description = "Link the harness extensions into Pi's and Oh My Pi's extension directories"
@@ -16,6 +17,50 @@ for home in "${PI_HOME:-$HOME/.pi}" "${OMP_HOME:-$HOME/.omp}"; do
 done
 """
 
+[tasks.test-ert]
+description = "Run the ERT suites, then the hook guards with herdr.el, memex.el and lectio"
+run = """
+set -euo pipefail
+eask run script test
+# Only the guards load herdr.el and memex.el; the other suites assume
+# neither is loaded.  Under CI a guard that cannot load them fails.
+herdr="${HERDR_EL_DIR:-$MISE_PROJECT_ROOT/../herdr.el}"
+memex="${MEMEX_EL_DIR:-$MISE_PROJECT_ROOT/../memex.el}"
+version="$(emacs --batch --eval '(princ emacs-version)')"
+path=""
+for directory in "$herdr" "$memex" "$memex/.eask/$version/elpa"/lectio-*/; do
+  if [ -d "$directory" ]; then path="$path$directory:"; fi
+done
+if [ -n "${CI:-}" ]; then export LIMEN_GUARDS_REQUIRED=1; fi
+EMACSLOADPATH="$path" eask test ert limen-hooks-tests.el
+"""
+
 [tasks.test]
 description = "Run the ERT suites and the extension tests"
-run = ["eask test ert $(ls limen*-tests.el)", "eask run script test-extensions"]
+run = ["mise run test-ert", "eask run script test-extensions"]
+
+[tasks.check]
+description = "Install dependencies, compile, test and lint, as CI does"
+run = """
+set -euo pipefail
+# Compiled libraries would shadow later source edits in `mise run test'.
+trap 'eask clean elc >/dev/null 2>&1; rm -f limen*-tests.elc' EXIT
+eask install-deps --dev
+eask analyze --strict
+eask compile
+eask compile --strict "limen*-tests.el"
+mise run test-ert
+eask run script test-extensions
+eask lint checkdoc --strict
+# package-lint warns on the with-eval-after-load that attaches the herd
+# menu once herdr loads; --strict would make that warning fatal.
+eask lint package
+eask lint declare --strict
+eask lint indent --strict
+eask lint keywords --strict
+# relint reads docstrings as regexp strings, so the \\= that keeps a
+# trailing quote from being rendered reads to it as a dead escape.
+eask lint regexps
+eask lint license --strict
+shellcheck bin/limen
+"""

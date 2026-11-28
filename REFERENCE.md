@@ -177,17 +177,23 @@ endpoint when there is one.
 | `limen-hooks-command` | string or nil | `nil` | command the installed hooks run, without `hook PROVIDER`; nil finds `limen` on `exec-path`, then the package's `bin/limen` |
 | `limen-hooks-recent-limit` | integer ≥ 0 | `5` | trail entries on the `trace:` line |
 | `limen-hooks-context-repeat` | natural number | `5` | shortened prompts before the whole block is repeated; 0 never repeats on its own |
-| `limen-hooks-answer-unattached` | boolean | `nil` | answer a pane Emacs holds no session for, with the session of its working directory's project |
+| `limen-hooks-answer-unattached` | boolean | `nil` | answer a pane Emacs holds no session for, with the session of its working directory's project, once a line from the pane has drained |
 | `limen-hooks-selection-limit` | integer ≥ 0 | `2000` | characters of selected text a prompt carries |
 | `limen-hooks-review-edits` | boolean | `nil` | open the diff of a project file an agent edited |
 | `limen-hooks-review-attached-only` | boolean | `t` | review only agents whose terminal Emacs shows |
 | `limen-hooks-context-attached-only` | boolean | `t` | add the context block only for agents whose terminal Emacs shows |
 | `limen-hooks-review-function` | function | `limen-hooks-review-with-magit` | called with the absolute path of the edited file |
 | `limen-hooks-review-display-action` | `display-buffer` action | left side window, 0.45 wide, reusing a window, not the selected one | where the review diff appears |
+| `limen-hooks-runtime-directory` | directory or nil | `nil` | the runtime root; nil derives `$LIMEN_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/limen`, else `${TMPDIR:-/tmp}/limen-$USER` |
+| `limen-hooks-log-cap` | positive integer | `16777216` | bytes of a session's current log from which the hook appends no more |
+| `limen-hooks-spill-bytes` | positive integer | `65536` | bytes of a log line from which the hook writes its payload to a file beside the log; a generation publishes at most `65536`, so an inline line stays one write |
+| `limen-hooks-drain-interval` | number | `2` | seconds between the fallback ticks that drain the logs and keep the root owned |
+| `limen-hooks-drain-batch` | positive integer | `200` | lines one drain hands to the subscribers before it yields |
+| `limen-hooks-idle-directory-age` | natural number | `86400` | seconds a drained session directory without answers stays before it retires |
 
 | Hook | Called with | Returns |
 | --- | --- | --- |
-| `limen-hooks-event-functions` | the provider, the payload with `server` and `pane`, the session or nil, and the request | for `UserPromptSubmit`, a string added after the context block |
+| `limen-hooks-event-functions` | the provider, the payload with `server`, `pane`, `ts`, `replay` and `context`, the session or nil, and the request, once per drained log line | ignored |
 
 Join `limen-hooks-event-functions` through `limen-hooks-subscribe`, which also installs the events.
 
@@ -200,7 +206,7 @@ Join `limen-hooks-event-functions` through `limen-hooks-subscribe`, which also i
 
 Lisp interface: `limen-hooks-subscribe`, `limen-hooks-unsubscribe`, `limen-hooks-request-install`,
 `limen-hooks-install-all`, `limen-hooks-installed-p`, `limen-hooks-settings-file`,
-`limen-hooks-agent-for`, `limen-hooks-review-with-magit`.
+`limen-hooks-agent-for`, `limen-hooks-review-with-magit`, `limen-hooks-hold-notice`.
 
 ### limen-inbox.el
 
@@ -448,7 +454,9 @@ limen context [--section NAME]...
 ```
 
 Read `context.get`. `--section` selects `project`, `focus`, `windows`, `buffers`, `compilations`,
-`trail` or `annotations`, and repeats.
+`trail` or `annotations`, and repeats. Without `--section`, in an agent pane whose Emacs publishes
+hook context, print the published block as `{"age":N,"context":"..."}` without reaching Emacs,
+`age` being the seconds since it was published.
 
 ### limen focus
 
@@ -555,10 +563,10 @@ effect.
 limen hook claude|codex|pi|omp
 ```
 
-Read a hook payload from standard input and print the harness's hook output. Exits 0 without
-output unless `LIMEN_SESSION` or `HERDR_ENV=1` is set, when Emacs does not answer within
-`LIMEN_HOOK_TIMEOUT` seconds, and on any error. The payload is described in
-[docs/hook-payload.md](docs/hook-payload.md).
+Read a hook payload from standard input, append it to the pane's log under the runtime root, and
+print the answer Emacs published there ahead of time, never waiting on Emacs. Exits 0 without
+output unless `LIMEN_SESSION` or `HERDR_ENV=1` is set, while no Emacs drains the runtime root,
+and on any error. The payload is described in [docs/hook-payload.md](docs/hook-payload.md).
 
 ### limen eval
 
@@ -575,7 +583,8 @@ is non-nil.
 | Variable | Read by | Meaning |
 | --- | --- | --- |
 | `EMACSCLIENT` | `bin/limen` | client binary; default `emacsclient` |
-| `LIMEN_HOOK_TIMEOUT` | `limen hook` | seconds to wait for Emacs; default 3 |
+| `LIMEN_RUNTIME_DIR` | `limen hook`, `limen context`, Emacs | the runtime root |
+| `XDG_RUNTIME_DIR` | `limen hook`, `limen context`, Emacs | the runtime root is its `limen` directory when `LIMEN_RUNTIME_DIR` is unset |
 | `LIMEN_SESSION` | `limen hook` | the Limen session of a launched pane; set by `limen-herdr-mode` |
 | `LIMEN_PROVIDER` | the hooks extension | the harness name; set by `limen-herdr-mode` |
 | `LIMEN_COMMAND` | the hooks extension | the command the hooks extension runs; default `limen` |
@@ -596,6 +605,7 @@ Codex reads its bearer token from `LIMEN_MCP_TOKEN`, which the launch arguments 
 | `$CODEX_HOME/hooks.json` | `limen-hooks-install` | Codex's `hooks` entries running `limen hook codex` |
 | `$PI_HOME/agent/extensions/limen-hooks`, `limen-mcp` | `mise run install-extensions` | links to `extensions/` |
 | `$OMP_HOME/agent/extensions/limen-hooks`, `limen-mcp` | `mise run install-extensions` | links to `extensions/` |
+| the runtime root | `limen hook`, Emacs | `owner`, `draining`, `alive`, and per agent pane `sessions/<key>/` with `events.log`, `answers` and held notices; Emacs answers a session in its own directory and in each directory a drained line bound to it until the session closes; see [docs/hook-payload.md](docs/hook-payload.md#delivery) |
 
 Limen reads, and never writes, Claude Code's `sessions/*.json` for session names, the skill
 directories `skills/` under each harness directory and under `.claude/`, `.codex/`, `.pi/` or

@@ -47,11 +47,11 @@ hook_help() {
     cat <<'EOF'
 Answer an agent prompt hook with Emacs context.
 
-Reads the hook payload from standard input and prints the hook's JSON
-output.  Does nothing unless LIMEN_SESSION or HERDR_ENV=1 is set, gives
-up silently when Emacs does not answer within LIMEN_HOOK_TIMEOUT seconds
-(3 by default), and never fails the prompt: every error exits 0 without
-output.
+Reads the hook payload from standard input, appends it to the pane's log
+under the runtime root, and prints the answer Emacs published there
+ahead of time, never waiting on Emacs.  Does nothing unless
+LIMEN_SESSION or HERDR_ENV=1 is set, and never fails the prompt: every
+error exits 0 without output.
 
 Usage: limen hook <PROVIDER>
 
@@ -412,6 +412,284 @@ decode() {
     fi
 }
 
+key_encode() {
+    printf '%s' "$1" | encode | tr '/+=' '_-.'
+}
+
+numeric() {
+    case $1 in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+}
+
+locate_root() {
+    root=${LIMEN_RUNTIME_DIR:-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/limen}}
+    root=${root:-${TMPDIR:-/tmp}/limen-$USER}
+}
+
+check_root() {
+    case $root in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    root_entry=$(ls -ldn "$root/") || return 1
+    work_entry=$(ls -ldn "$work") || return 1
+    read -r root_mode _ root_owner _ <<EOF
+$root_entry
+EOF
+    read -r _ _ work_owner _ <<EOF
+$work_entry
+EOF
+    case $root_mode in
+        d???------*) ;;
+        *) return 1 ;;
+    esac
+    [ "$root_owner" = "$work_owner" ]
+}
+
+derive_key() {
+    if [ -n "${LIMEN_SESSION:-}" ]; then
+        key=s-$(key_encode "$LIMEN_SESSION") || return 1
+    elif [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_SOCKET_PATH:-}" ] \
+        && [ -n "${HERDR_PANE_ID:-}" ]; then
+        case $HERDR_SOCKET_PATH in
+            */*) socket_directory=${HERDR_SOCKET_PATH%/*} ;;
+            *) socket_directory=. ;;
+        esac
+        socket_directory=$(cd -P -- "${socket_directory:-/}" && pwd -P) || return 1
+        server_key=$(key_encode "${socket_directory%/}/${HERDR_SOCKET_PATH##*/}") || return 1
+        pane_key=$(key_encode "$HERDR_PANE_ID") || return 1
+        key=h-$server_key-$pane_key
+    else
+        return 1
+    fi
+}
+
+match_event() {
+    case $payload in
+        *"\"hook_event_name\":\"$1\""*|*"\"hook_event_name\": \"$1\""*) return 0 ;;
+    esac
+    return 1
+}
+
+check_live() {
+    numeric "$meta_pid" || return 1
+    kill -0 "$meta_pid" || return 1
+    started=$(LC_ALL=C ps -o lstart= -p "$meta_pid") || return 1
+    started=${started#"${started%%[! ]*}"}
+    started=${started%"${started##*[! ]}"}
+    [ "$started" = "$meta_start" ]
+}
+
+read_meta() {
+    repeat=5 spill=65536
+    meta_pid='' meta_start='' meta_instance='' meta_version='' meta_base=''
+    meta_pending='' meta_context='' meta_published_at='' meta_turn=''
+    generation=$(cd -P "$1/answers" && pwd -P) || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            pid=*) meta_pid=${line#*=} ;;
+            start=*) meta_start=${line#*=} ;;
+            instance=*) meta_instance=${line#*=} ;;
+            version=*) meta_version=${line#*=} ;;
+            base=*) meta_base=${line#*=} ;;
+            pending=*) meta_pending=${line#*=} ;;
+            context=*) meta_context=${line#*=} ;;
+            published_at=*) meta_published_at=${line#*=} ;;
+            repeat=*) repeat=${line#*=} ;;
+            spill=*) spill=${line#*=} ;;
+            "turn_${provider-}="*) meta_turn=${line#*=} ;;
+        esac
+    done <"$generation/meta"
+}
+
+select_answer() {
+    form=none answer='' live='' turn='' shortened=0
+    cursor_instance=- cursor_version=0 cursor_shortened=0
+    read -r cursor_instance cursor_version cursor_shortened <"$directory/cursor" || :
+    if [ -z "$cursor_instance" ] || ! numeric "$cursor_version" \
+        || ! numeric "$cursor_shortened"; then
+        cursor_instance=- cursor_version=0 cursor_shortened=0
+    fi
+    read_meta "$directory" || return 1
+    numeric "$repeat" || repeat=5
+    numeric "$spill" || spill=65536
+    numeric "$meta_version" || return 1
+    numeric "$meta_base" || return 1
+    if [ -z "$event" ]; then
+        for name in $meta_turn; do
+            if match_event "$name"; then
+                event=$name turn=true
+                break
+            fi
+        done
+    fi
+    check_live || return 0
+    live=true
+    case $event in
+        SessionStart) answer=$(cat "$generation/skill") || return 1 ;;
+        UserPromptSubmit) [ "$meta_context" != yes ] || select_context || return 1 ;;
+    esac
+}
+
+select_context() {
+    if [ "$cursor_instance" != "$meta_instance" ] \
+        || [ "$cursor_version" -ne "$meta_base" ] || [ -n "$meta_pending" ] \
+        || { [ "$repeat" -gt 0 ] && [ "$cursor_shortened" -ge "$repeat" ]; }; then
+        form=whole
+    elif [ "$cursor_version" -eq "$meta_version" ]; then
+        form=unchanged
+    elif [ -f "$generation/diff" ]; then
+        form='diff'
+    else
+        form=whole
+    fi
+    case $form in
+        whole) body=context shortened=0 ;;
+        *) body=$form shortened=$((cursor_shortened + 1)) ;;
+    esac
+    answer=$(cat "$generation/$body") || return 1
+    alive=
+    read -r alive <"$root/alive" || :
+    if numeric "$alive" && [ $((now - alive)) -ge 5 ]; then
+        answer="$answer\\n\\nEmacs context is $((now - alive)) s old."
+    fi
+}
+
+spill_payload() {
+    if [ -n "$spilled" ]; then
+        rm -f "$spilled"
+    fi
+    spilled='' payload_field="\"payload_base64\":\"$payload_base64\""
+    line_size=$((${#line_head} + ${#payload_field} + ${#line_tail} + 1))
+    [ "$line_size" -ge "$spill" ] || return 0
+    mkdir -p "$directory/payloads" || return 1
+    spilled=$(mktemp "$directory/payloads/XXXXXX") || return 1
+    cat "$work/payload" >"$spilled" || return 1
+    payload_field="\"payload_file\":\"payloads/${spilled##*/}\""
+}
+
+append_event() {
+    cap=
+    read -r cap <"$root/draining" || :
+    numeric "$cap" || return 1
+    size=0
+    if [ -f "$directory/events.log" ]; then
+        log_entry=$(ls -ln "$directory/events.log") || return 1
+        read -r _ _ _ _ size _ <<EOF
+$log_entry
+EOF
+    fi
+    numeric "$size" || return 1
+    [ "$size" -lt "$cap" ] || return 1
+    session_base64='' server_base64='' pane_base64=''
+    if [ -n "${LIMEN_SESSION:-}" ]; then
+        session_base64=$(printf '%s' "$LIMEN_SESSION" | encode) || return 1
+    fi
+    if [ -n "${HERDR_SOCKET_PATH:-}" ]; then
+        server_base64=$(printf '%s' "$HERDR_SOCKET_PATH" | encode) || return 1
+    fi
+    if [ -n "${HERDR_PANE_ID:-}" ]; then
+        pane_base64=$(printf '%s' "$HERDR_PANE_ID" | encode) || return 1
+    fi
+    payload_base64=$(encode <"$work/payload") || return 1
+    line_head="{\"version\":1,\"method\":\"hook\",\"provider\":\"$provider\",\"session_base64\":\"$session_base64\",\"server_base64\":\"$server_base64\",\"pane_base64\":\"$pane_base64\","
+    line_tail=",\"cwd_base64\":\"$cwd_base64\",\"ts\":$now,\"answered\":\"$answered\"}"
+    spilled=
+    for _ in 1 2; do
+        if mkdir -p "$directory" && spill_payload \
+            && printf '%s%s%s\n' "$line_head" "$payload_field" "$line_tail" >"$work/line" \
+            && cat "$work/line" >>"$directory/events.log"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+claim_notices() {
+    notices='' claimed=''
+    [ -d "$directory/notices" ] || return 0
+    mkdir -p "$directory/claimed" || return 0
+    for notice in "$directory"/notices/*; do
+        [ -f "$notice" ] || continue
+        claim=$directory/claimed/${notice##*/}.$$.$now
+        mv "$notice" "$claim" || continue
+        claimed=true
+        text=$(cat "$claim") || continue
+        if [ -n "$notices" ]; then
+            notices="$notices\\n\\n$text"
+        else
+            notices=$text
+        fi
+    done
+}
+
+print_snapshot() (
+    work=$(mktemp -d "${TMPDIR:-/tmp}/limen-context.XXXXXX") || exit 1
+    trap 'rm -rf "$work"' EXIT
+    locate_root
+    check_root || exit 1
+    derive_key || exit 1
+    read_meta "$root/sessions/$key" || exit 1
+    [ "$meta_context" = yes ] || exit 1
+    numeric "$meta_published_at" || exit 1
+    check_live || exit 1
+    context=$(cat "$generation/context") || exit 1
+    printf '{"age":%s,"context":"%s"}\n' "$(($(date +%s) - meta_published_at))" "$context"
+)
+
+run_hook() {
+    export LC_ALL=C
+    work=$(mktemp -d "${TMPDIR:-/tmp}/limen-hook.XXXXXX")
+    trap 'rm -rf "$work"; exit 0' EXIT
+    locate_root
+    check_root
+    derive_key
+    directory=$root/sessions/$key
+    cat >"$work/payload"
+    payload=$(cat "$work/payload")
+    now=$(date +%s)
+    event=
+    for name in StatusLine UserPromptSubmit SessionStart; do
+        if match_event "$name"; then
+            event=$name
+            break
+        fi
+    done
+    if ! select_answer; then
+        form=none answer='' live=''
+    fi
+    if [ "$form" = none ]; then
+        answered='- 0 none 0'
+    else
+        answered="$meta_instance $meta_version $form $shortened"
+    fi
+    append_event
+    notices='' claimed=''
+    if [ -n "$live" ] && { [ "$event" = UserPromptSubmit ] || [ -n "$turn" ]; }; then
+        claim_notices
+    fi
+    if [ "$event" = StatusLine ]; then
+        printf '{"received":true}\n'
+    else
+        if [ -n "$answer" ] && [ -n "$notices" ]; then
+            context="$answer\\n\\n$notices"
+        else
+            context=$answer$notices
+        fi
+        if [ -n "$context" ]; then
+            printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' \
+                "$event" "$context"
+        fi
+    fi
+    if [ "$form" != none ]; then
+        printf '%s %s %s\n' "$meta_instance" "$meta_version" "$shortened" >"$directory/cursor"
+    fi
+    if [ -n "$claimed" ]; then
+        rm -f "$directory"/claimed/*".$$.$now"
+    fi
+}
+
 argument_fields=
 
 append_argument() {
@@ -446,12 +724,8 @@ add_integer_argument() {
 method=
 operation=
 arguments='{}'
-quiet=
 
 fail() {
-    if [ -n "$quiet" ]; then
-        exit 0
-    fi
     printf '%s\n' "$1" >&2
     exit "$2"
 }
@@ -486,11 +760,8 @@ case ${1-} in
         fi
         method=hook
         provider=$2
-        quiet=true
-        payload_base64=$(encode)
-        session_base64=$(printf '%s' "${LIMEN_SESSION:-}" | encode)
-        server_base64=$(printf '%s' "${HERDR_SOCKET_PATH:-}" | encode)
-        pane_base64=$(printf '%s' "${HERDR_PANE_ID:-}" | encode)
+        exec 2>/dev/null
+        trap 'exit 0' EXIT
         ;;
     focus)
         case ${2-} in
@@ -526,6 +797,8 @@ case ${1-} in
         done
         if [ -n "$sections" ]; then
             arguments="{\"sections\":[$sections]}"
+        elif print_snapshot 2>/dev/null; then
+            exit 0
         fi
         ;;
     trail)
@@ -952,14 +1225,14 @@ if command -v cygpath >/dev/null 2>&1; then
     cwd=$(cygpath -w "$cwd")
 fi
 cwd_base64=$(printf '%s' "$cwd" | encode)
+if [ "$method" = hook ]; then
+    run_hook
+    exit 0
+fi
 case $method in
     call)
         request=$(printf '{"version":1,"method":"call","operation":"%s","arguments":%s,"cwd_base64":"%s"}' \
             "$operation" "$arguments" "$cwd_base64")
-        ;;
-    hook)
-        request=$(printf '{"version":1,"method":"hook","provider":"%s","session_base64":"%s","server_base64":"%s","pane_base64":"%s","payload_base64":"%s","cwd_base64":"%s"}' \
-            "$provider" "$session_base64" "$server_base64" "$pane_base64" "$payload_base64" "$cwd_base64")
         ;;
     *)
         request=$(printf '{"version":1,"method":"%s","cwd_base64":"%s"}' \
@@ -989,27 +1262,7 @@ case $operation in
         expression="(progn (require 'limen) (limen-server-dispatch \"$encoded\"))"
         ;;
 esac
-case $method in
-    hook)
-        expression="(progn (require 'limen) (require 'limen-hooks nil t) (limen-server-dispatch \"$encoded\"))"
-        ;;
-esac
-if [ -n "$quiet" ]; then
-    response_file=$(mktemp "${TMPDIR:-/tmp}/limen-hook.XXXXXX") || exit 0
-    exec 3>&2 2>/dev/null
-    "$emacsclient" --eval "$expression" >"$response_file" 3>&- &
-    client=$!
-    ( sleep "${LIMEN_HOOK_TIMEOUT:-3}"; kill "$client" ) >/dev/null 2>&1 3>&- &
-    watchdog=$!
-    client_status=0
-    wait "$client" || client_status=$?
-    kill "$watchdog" || :
-    wait "$watchdog" || :
-    exec 2>&3 3>&-
-    response=$(cat "$response_file")
-    rm -f "$response_file"
-    [ "$client_status" -eq 0 ] || exit 0
-elif ! response=$("$emacsclient" --eval "$expression"); then
+if ! response=$("$emacsclient" --eval "$expression"); then
     fail 'limen: local Emacs server or interface unavailable' 4
 fi
 
@@ -1031,12 +1284,6 @@ esac
 
 if ! decoded=$(printf '%s' "$payload" | decode); then
     fail 'limen: malformed response encoding' 5
-fi
-if [ -n "$quiet" ]; then
-    if [ "$status" -eq 0 ] && [ -n "$decoded" ]; then
-        printf '%s\n' "$decoded"
-    fi
-    exit 0
 fi
 printf '%s\n' "$decoded"
 exit "$status"

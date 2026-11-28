@@ -10,7 +10,6 @@
 (defmacro limen-herd-integration-tests--with-state (&rest body)
   (declare (indent 0) (debug t))
   `(let ((limen-herd--prompts (make-hash-table :test #'equal))
-         (limen-herd--held (make-hash-table :test #'equal))
          (limen-herd--names (make-hash-table :test #'equal)))
      ,@body))
 

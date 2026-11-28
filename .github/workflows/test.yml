@@ -19,8 +19,26 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         emacs-version: ['29.1', '30.1']
 
+    # mise's test-ert runs the no-wait guards in limen-hooks-tests.el against
+    # these checkouts, and fails them under CI when they cannot load.
+    env:
+      HERDR_EL_DIR: ${{ github.workspace }}/.deps/herdr.el
+      MEMEX_EL_DIR: ${{ github.workspace }}/.deps/memex.el
+
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: srnnkls/herdr.el
+          ref: main
+          path: .deps/herdr.el
+
+      - uses: actions/checkout@v4
+        with:
+          repository: srnnkls/memex.el
+          ref: main
+          path: .deps/memex.el
 
       - uses: jcs090218/setup-emacs@master
         with:
@@ -30,45 +48,11 @@ jobs:
         with:
           version: snapshot
 
-      - name: Install dependencies
-        run: eask install-deps --dev
+      - name: Install memex.el's dependencies
+        working-directory: .deps/memex.el
+        run: eask install-deps
 
-      - name: Analyze Eask
-        run: eask analyze --strict
+      - uses: jdx/mise-action@v5
 
-      - name: Compile
-        run: eask compile
-
-      - name: Compile tests
-        run: eask compile --strict "limen*-tests.el"
-
-      - name: Test
-        run: eask run script test
-
-      - name: Test extensions
-        run: eask run script test-extensions
-
-      - name: Checkdoc
-        run: eask lint checkdoc --strict
-
-      # package-lint warns on the with-eval-after-load that attaches the herd
-      # menu once herdr loads; --strict would make that warning fatal.
-      - name: Package lint
-        run: eask lint package
-
-      - name: Check declarations
-        run: eask lint declare --strict
-
-      - name: Check indentation
-        run: eask lint indent --strict
-
-      - name: Check keywords
-        run: eask lint keywords --strict
-
-      # relint reads docstrings as regexp strings, so the \= that keeps a
-      # trailing quote from being rendered reads to it as a dead escape.
-      - name: Check regular expressions
-        run: eask lint regexps
-
-      - name: Check license
-        run: eask lint license --strict
+      - name: Check
+        run: mise run check

@@ -151,7 +151,7 @@ prompt, the `UserPromptSubmit` hook adds a block like this one:
 Emacs context
 sent from: src/app.py:40:0-41:15
 trace: src/app.py:40,12 · src/models.py:118 · README.md:3 (newest first)
-live: `limen context`; `limen --help` lists every command
+live: `limen context` (snapshot), `limen context --section focus` (reaches Emacs)
 
 ```
 def handler(event):
@@ -166,7 +166,10 @@ same Emacs.
 ## The command line
 
 `bin/limen` is a POSIX shell script. It encodes the request, sends it to Emacs with
-`emacsclient --eval`, and prints the answer. `EMACSCLIENT` names another client binary.
+`emacsclient --eval`, and prints the answer. `EMACSCLIENT` names another client binary. Two
+calls read files instead: `limen hook` [never waits on Emacs](#how-a-hook-reaches-emacs), and
+`limen context` without `--section`, run in an agent pane whose Emacs published its context,
+prints that snapshot.
 
 Every call runs against the project of the working directory: Projectile's root when Projectile
 is installed, otherwise `project.el`'s, otherwise the directory itself. An agent working in a
@@ -251,7 +254,10 @@ point and the region.
 | `annotations` | `limen-scholia` | the visible annotation sessions, while any is visible |
 
 A section with nothing to say is left out. `--section NAME`, repeated, selects a subset; an
-unknown name is an error. Focus reads cached window state and never forces a redisplay. A
+unknown name is an error. In an agent pane whose Emacs publishes [prompt hook](#prompt-hooks)
+context, `limen context` without `--section` prints that published block instead, as
+`{"age":N,"context":"..."}` with `age` the seconds since Emacs published it, and reaches Emacs
+only where there is none. Focus reads cached window state and never forces a redisplay. A
 virtual buffer that is not readable answers with its name and `redacted: true`.
 
 ## The buffer trail
@@ -416,7 +422,7 @@ mode: python-mode
 defun: handler
 symbol: evnt
 diagnostics: error at 41:11 undefined name 'evnt'
-live: `limen context`
+live: `limen context` (snapshot), `limen context --section focus` (reaches Emacs)
 
 ```
    ╭─ app.py:41:15 ─
@@ -471,8 +477,8 @@ Limen's entries alone. The command installed is `limen-hooks-command` when set, 
 `limen` on `exec-path`, otherwise the package's `bin/limen`.
 
 `limen hook` does nothing unless the pane was set up by Herdr (`HERDR_ENV=1`) or launched by Limen
-(`LIMEN_SESSION`). It gives up after `LIMEN_HOOK_TIMEOUT` seconds, 3 by default, when Emacs is
-busy or absent, and it exits 0 without output on any failure, so a prompt is never blocked.
+(`LIMEN_SESSION`). It never waits on Emacs and exits 0 without output on any failure, so a prompt
+is never blocked.
 
 Two events carry context:
 
@@ -483,8 +489,8 @@ Two events carry context:
   settled on, the `live:` pointer, and a selected region the message does not quote already, cut
   at `limen-hooks-selection-limit` characters. A message sent from a buffer names where point
   stood when it was sent, or the region it carries; a prompt typed into a terminal names the
-  terminal, `(this agent)` when it is the agent's own. Text from subscribed features, such as
-  held [herd notices](#herd-notices), follows the block.
+  terminal, `(this agent)` when it is the agent's own. Notices subscribed features hold, such
+  as [herd notices](#herd-notices), follow the block.
 
 The block shrinks when little changed. A prompt whose block equals the last one carries a single
 line saying so. One whose block differs only in some header lines carries those lines, names
@@ -493,7 +499,47 @@ again, and a context you sent always goes whole.
 
 The hook finds its session by `LIMEN_SESSION`, then by the Herdr server and pane it ran in. A pane
 Emacs never adopted gets nothing, unless `limen-hooks-answer-unattached` is set: then the open
-session rooted at the hook's working directory answers for it.
+session rooted at the hook's working directory answers for it once a line from the pane has
+drained, so from the pane's next prompt on.
+
+### How a hook reaches Emacs
+
+The hook and Emacs meet in files under the *runtime root*: `limen-hooks-runtime-directory`,
+which by default is `$LIMEN_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/limen`, else
+`${TMPDIR:-/tmp}/limen-$USER`. It must belong to you with no group or other permissions, or the
+hook does nothing. Each agent pane has a session directory there, keyed by `LIMEN_SESSION` or by
+the Herdr server and pane.
+
+Emacs answers a session in the directory it keys the session by: `LIMEN_SESSION` for an agent it
+launched, the pane for one it adopted. An agent adopted while it still carries the
+`LIMEN_SESSION` of an earlier session, after Emacs restarted or the agent was detached, writes
+the directory of that old id, and a pane answered through `limen-hooks-answer-unattached` writes
+its own. Once a line from such a directory drains, Emacs binds the directory to the session the
+line resolved to and answers there as well: the block, a context you send and held notices go to
+every directory of the session. Closing the session ends its bindings. Until a hook is known to
+read one of its directories, an explicit send to an adopted session carries its context in the
+message: an adopted session's directory is known once a line drained from it or from a directory
+bound to it, a launched one's from the start.
+
+- The hook appends each event as one line to the directory's `events.log`, a payload of
+  `limen-hooks-spill-bytes` or more spilled to a file beside it. It appends only while some Emacs
+  drains the root, and stops at `limen-hooks-log-cap` bytes.
+- Emacs drains every log at its own pace: on a file notification, and every
+  `limen-hooks-drain-interval` seconds otherwise, at most `limen-hooks-drain-batch` lines at a
+  time. Each line reaches the subscribed features once, in the order the pane's hooks ran. A line
+  appended before this Emacs took over the root arrives marked as a replay: herd broadcasts no
+  notice for it, and automatic naming and edit review ignore it.
+- Emacs publishes the answers ahead of time, in a generation directory `answers` points to: the
+  whole context block, its diff from the block the last prompt carried, the unchanged line, the
+  skill text and the settings the hook reads. It republishes whenever what the block shows
+  changes. The hook prints from the one generation it entered, and picks the whole block, the
+  diff or the unchanged line from what the pane's last prompt carried. When Emacs has not ticked
+  for 5 seconds or more, the answer ends by saying how old the context is.
+
+One Emacs owns the root, the first with a subscription. Another drains and publishes nothing
+until the owner exits or drops its last subscription, and its explicit sends carry their context
+in the message. A drained session directory without answers retires after
+`limen-hooks-idle-directory-age` seconds.
 
 ## Edit review
 
@@ -576,8 +622,8 @@ hooks reach Emacs reports the same turns with more detail: a `prompt` notice rep
 `limen-herd-excerpt-length` characters of the answer. A state change waits
 `limen-herd-fallback-delay` seconds for such a hook before it becomes the notice itself.
 
-Notices are never typed into a pane. They wait and reach the member with its next prompt or tool
-call, as hook context the user does not see. Notices never answer notices: a turn started by a prompt that opens with one of
+Notices are never typed into a pane. The Emacs that owns the runtime root holds them, and they
+reach the member with its next prompt or tool call, as hook context the user does not see. Notices never answer notices: a turn started by a prompt that opens with one of
 `limen-herd-quiet-prefixes` ends without a `finished` notice.
 
 ### Aware workspaces
@@ -833,7 +879,8 @@ Start at the command line and work outwards:
 6. The hook itself: pipe a payload into it from the agent's pane,
    `echo '{"hook_event_name":"UserPromptSubmit","prompt":"x"}' | limen hook claude`, and see
    whether a context block comes back. No output means the pane lacks `LIMEN_SESSION` and
-   `HERDR_ENV`, Emacs took longer than `LIMEN_HOOK_TIMEOUT`, or no session answers for the pane.
+   `HERDR_ENV`, no Emacs drains the runtime root, or no session answers for the pane. An answer
+   that ends `Emacs context is N s old.` comes from an Emacs that has stalled.
 7. An attached-only option: the context block and edit review skip agents whose terminal Emacs
    does not show, and the inbox skips agents Emacs holds no session for.
 

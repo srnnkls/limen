@@ -3,6 +3,7 @@
 (require 'cl-lib)
 (require 'ert)
 (require 'limen-memex)
+(require 'limen-test-helper)
 
 (defvar memex-view-session-id)
 (defvar memex-view-source-path)
@@ -110,6 +111,25 @@ buffers it is asked to redraw in REFRESHED, and timers fire at once."
         (apply function arguments))
       (should (equal refreshed views))
       (should-not (buffer-local-value 'limen-memex--timer (car views))))))
+
+(unless (get 'memex-error 'error-conditions)
+  (define-error 'memex-error "memex error"))
+
+(ert-deftest limen-memex-refresh-keeps-a-memex-failure-from-its-timer ()
+  "A view whose redraw fails is left as it was, quietly."
+  (limen-memex-tests--with-views '(("s1" "/tmp/limen-memex/s1.jsonl"))
+    (let (announced)
+      (cl-letf (((symbol-function 'memex-view-refresh)
+                 (lambda (buffer)
+                   (push buffer refreshed)
+                   (signal 'memex-error '(:message "memex executable not found: memex"))))
+                ((symbol-function 'message)
+                 (lambda (&rest args) (push args announced))))
+        (should-not (condition-case err
+                        (progn (limen-memex--refresh (car views)) nil)
+                      (error err))))
+      (should (equal refreshed views))
+      (should-not announced))))
 
 (ert-deftest limen-memex-leaves-a-buried-view-alone ()
   (limen-memex-tests--with-views '(("s1" "/tmp/limen-memex/s1.jsonl"))

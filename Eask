@@ -28,7 +28,7 @@
        '("extensions/limen-mcp"
          "extensions/limen-mcp/index.ts"
          "extensions/limen-mcp/runtime.mjs")
-       '(:exclude "limen*-tests.el"))
+       '(:exclude "limen*-tests.el" "limen-test-helper.el"))
 
 (defconst limen-test-file-spec
   '("limen*-tests.el")

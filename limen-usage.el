@@ -26,9 +26,8 @@
 (require 'limen-transcript)
 (require 'limen-herdr)
 
-(declare-function herdr-api-pane-report-metadata "ext:herdr-api"
-                  (pane-id source &rest arguments))
-(declare-function herdr-api-pane-get "ext:herdr-api" (pane-id))
+(declare-function herdr-request-async "ext:herdr-core"
+                  (method params callback &optional errback timeout))
 (declare-function herdr-usage-figure "ext:herdr-usage" (context))
 (declare-function herdr-usage-reported "ext:herdr-usage" (entry))
 
@@ -140,22 +139,21 @@ ANSWER is what `limen-transcript-answer' read."
                    (limen-usage--limit (alist-get 'model answer) held))))))
 
 (defun limen-usage-report (server pane usage)
-  "Report USAGE as PANE's context window on the Herdr SERVER.
+  "Report USAGE as PANE's context window on the Herdr SERVER, without waiting.
 USAGE is a cons of the tokens held and the window they count against.
 Herdr asks Limen for it from then on, and the pane carries it as a
-metadata token for a reader outside Emacs.  Returns USAGE on success.
-A server that cannot be reached is not worth interrupting a hook over,
-so the report is dropped instead."
+metadata token for a reader outside Emacs.  Returns USAGE once it is
+accepted for sending.  A server that cannot be reached is not worth
+interrupting a hook over, so the report is dropped instead."
   (when (and server pane usage)
     (condition-case nil
-        (let ((herdr-socket-path server))
+        (progn
           (require 'herdr-usage)
           (puthash (limen-herdr-pane-key server pane) usage limen-usage--panes)
-          (herdr-api-pane-report-metadata
-           pane limen-usage-source
-           :tokens (list (cons (intern (limen-usage-token))
-                               (herdr-usage-figure usage))))
-          usage)
+          (and (limen-herdr--report-metadata
+                server pane limen-usage-source (limen-usage-token)
+                (herdr-usage-figure usage))
+               usage))
       (error nil))))
 
 (defun limen-usage--answer (entry)
@@ -233,31 +231,42 @@ may name none."
 (defun limen-usage--report (server pane transcript provider &optional session window)
   "Report what PROVIDER's TRANSCRIPT holds as PANE's context window on SERVER.
 WINDOW is the window SESSION counts against, for a transcript that names
-none; without one, the window the pane last carried for SESSION stands."
+none; without one, the window the pane last carried for SESSION stands,
+read back without waiting."
   (when-let* ((answer (limen-transcript-answer transcript provider)))
-    (let* ((window (and (not (alist-get 'window answer))
-                        (or window (limen-usage--pane-window server pane session))))
-           (latest (limen-usage-of-answer
-                    (if window (cons (cons 'window window) answer) answer))))
-      (when latest
-        (limen-usage-report server pane latest)))))
+    (let ((report (lambda (window)
+                    (when-let* ((latest (limen-usage-of-answer
+                                         (if window
+                                             (cons (cons 'window window) answer)
+                                           answer))))
+                      (limen-usage-report server pane latest)))))
+      (cond
+       ((alist-get 'window answer) (funcall report nil))
+       (window (funcall report window))
+       (t (limen-usage--pane-window-async server pane session report))))))
 
-(defun limen-usage--pane-window (server pane session)
-  "Return the window SERVER's PANE last carried for SESSION, or nil.
+(defun limen-usage--pane-window-async (server pane session callback)
+  "Call CALLBACK with the window SERVER's PANE last carried for SESSION, or nil.
 A session's window is heard once, when its status line names it, and
 forgotten with Emacs; the pane keeps the figure Limen reported, so a pane
-still running SESSION has it read back and remembered."
-  (when session
-    (condition-case nil
-        (let* ((herdr-socket-path server)
-               (entry (progn (require 'herdr-usage)
-                             (alist-get 'pane (herdr-api-pane-get pane))))
-               (window (and (equal (alist-get 'value (alist-get 'agent_session entry))
-                                   session)
-                            (cdr (alist-get 'context (herdr-usage-reported entry))))))
-          (when window
-            (puthash session window limen-usage--session-windows)))
-      (error nil))))
+still running SESSION has it read back and remembered.  Emacs does not
+wait for herdr, and a herdr that cannot be reached answers nil."
+  (if (not (and session (fboundp 'herdr-request-async) (require 'herdr-usage nil t)))
+      (funcall callback nil)
+    (let ((herdr-socket-path server))
+      (herdr-request-async
+       "pane.get" `((pane_id . ,pane))
+       (lambda (result)
+         (let ((window (condition-case nil
+                           (let ((entry (alist-get 'pane result)))
+                             (and (equal (alist-get 'value (alist-get 'agent_session entry))
+                                         session)
+                                  (cdr (alist-get 'context (herdr-usage-reported entry)))))
+                         (error nil))))
+           (when window
+             (puthash session window limen-usage--session-windows))
+           (funcall callback window)))
+       (lambda (_error) (funcall callback nil))))))
 
 (declare-function limen-herdr-agents "limen-herdr" ())
 (declare-function herdr-entry-directory "ext:herdr" (entry))
@@ -326,7 +335,8 @@ disabling takes both back out."
                                :function #'limen-usage--report-event))
     (remove-hook 'herdr-usage-functions #'limen-usage--answer)
     (remove-hook 'herdr-status-refresh-hook #'limen-usage--on-status-refresh)
-    (limen-hooks-unsubscribe "context window")))
+    (limen-hooks-unsubscribe "context window")
+    (limen-herdr--report-forget limen-usage-source (limen-usage-token))))
 
 (provide 'limen-usage)
 ;;; limen-usage.el ends here
