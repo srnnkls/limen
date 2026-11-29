@@ -19,19 +19,27 @@ pub type EventId = u64;
 /// A hook event as the journal keeps it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
+    /// The harness's name.
     pub provider: String,
+    /// The payload's `hook_event_name`, when it names one.
     pub name: Option<String>,
+    /// When the holder received it, in milliseconds since the Unix epoch.
     pub at_ms: i64,
+    /// Whether it came from the spool, which Emacs never receives.
     pub replay: bool,
+    /// The request Emacs dispatches, Base64-encoded.
     pub request: String,
+    /// The payload in anax's wire form, for harnesses anax parses.
     pub normalized: Option<Value>,
 }
 
 /// A failure to read or write the journal.
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
+    /// The store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// A stored record does not parse.
     #[error("corrupt record: {0}")]
     Corrupt(#[from] serde_json::Error),
 }

@@ -14,8 +14,11 @@ use crate::journal::EventId;
 /// A frame the holder sends Emacs: one hook request to dispatch.
 #[derive(Debug, Serialize)]
 pub struct Forward<'r> {
+    /// The journaled event the request belongs to.
     pub id: EventId,
+    /// The request `limen-server-dispatch` takes, Base64-encoded.
     pub request: &'r str,
+    /// Whether a hook waits for the reply.
     pub wait: bool,
 }
 
@@ -25,17 +28,26 @@ pub struct Forward<'r> {
 pub enum FromEmacs {
     /// Emacs's settings, sent first on every start.
     Hello {
+        /// The protocol version Emacs speaks.
         version: u32,
+        /// How long a waiting hook waits for a reply, in milliseconds.
         deadline_ms: u64,
+        /// Per harness, the events whose hook output can carry context.
         context_events: HashMap<String, Vec<String>>,
     },
     /// The `STATUS:BASE64` answer `limen-server-dispatch` gave for request `id`.
-    Reply { id: EventId, response: String },
+    Reply {
+        /// The event the request belongs to.
+        id: EventId,
+        /// The `STATUS:BASE64` answer.
+        response: String,
+    },
 }
 
 /// What Emacs told the holder in its hello.
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
+    /// How long a waiting hook waits for Emacs's reply.
     pub deadline: Duration,
     context_events: HashMap<String, HashSet<String>>,
 }

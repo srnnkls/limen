@@ -10,9 +10,13 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
+    /// Claude Code.
     Claude,
+    /// Codex.
     Codex,
+    /// Pi.
     Pi,
+    /// Oh My Pi.
     Omp,
 }
 
@@ -47,7 +51,12 @@ pub enum SessionKey {
     /// A session Limen launched, named by `LIMEN_SESSION`.
     Session(String),
     /// An agent in a Herdr pane, named by its server socket and pane.
-    Pane { server: String, pane: String },
+    Pane {
+        /// The Herdr server's socket path.
+        server: String,
+        /// The pane's id on that server.
+        pane: String,
+    },
 }
 
 impl SessionKey {
@@ -80,11 +89,17 @@ impl SessionKey {
 /// environment it ran in, and its payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookFrame {
+    /// The harness that ran the hook.
     pub provider: Provider,
+    /// `LIMEN_SESSION`, for a session Limen launched.
     pub session: Option<String>,
+    /// `HERDR_SOCKET_PATH`, for an agent in a Herdr pane.
     pub server: Option<String>,
+    /// `HERDR_PANE_ID`, for an agent in a Herdr pane.
     pub pane: Option<String>,
+    /// The hook's working directory.
     pub cwd: String,
+    /// The JSON the harness wrote to the hook's standard input.
     #[serde(with = "base64_bytes")]
     pub payload: Vec<u8>,
 }
@@ -221,11 +236,13 @@ mod base64_bytes {
     use base64::engine::general_purpose::STANDARD;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&STANDARD.encode(bytes))
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
         let text = String::deserialize(deserializer)?;
         STANDARD.decode(text).map_err(serde::de::Error::custom)
     }

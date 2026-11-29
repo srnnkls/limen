@@ -175,15 +175,16 @@ The `limen` command line:
 ## Development
 
 ```sh
+mise install                     # tools, and git hooks through hk
+mise run loqui:check             # every check: compile, lint, ERT, extensions, limen-io
 mise run test                    # the ERT suites and the extension tests
 eask run script test             # the ERT suites
 eask run script test-extensions  # the extension tests, under Node
-eask compile
-eask lint checkdoc --strict
 ```
 
-CI runs these on Emacs 29.1 and 30.1 on Linux and macOS, together with `eask lint package`,
-`declare`, `indent`, `keywords`, `regexps` and `license`. The suites in `integration/` exercise
+`hk.pkl` holds the checks, on top of the [loqui](https://github.com/srnnkls/loqui) Emacs Lisp and
+Rust blueprints. A commit runs the fast ones, a push runs all of them, and CI runs
+`mise run loqui:check` on Emacs 29.1 and 30.1 on Linux and macOS. The suites in `integration/` exercise
 Limen against herdr.el, cera and scholia; they need those packages and their test helpers on
 `load-path` and stay out of `mise run test`.
 

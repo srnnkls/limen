@@ -1,4 +1,5 @@
 //! Limen's hook transport outside Emacs: the hook shim and the holder Emacs runs as its child.
+#![forbid(unsafe_code)]
 
 pub mod holder;
 pub mod hook;

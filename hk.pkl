@@ -1,0 +1,34 @@
+amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"
+import ".loqui/hk/gate.pkl"
+import ".loqui/hk/elisp.pkl"
+import ".loqui/hk/rust.pkl"
+
+local elispGlob = List("**/*.el", "Eask")
+
+hooks = gate.standard(
+  new Mapping<String, Step> {
+    ...elisp.fast
+    ...rust.fast
+    ["eask-analyze"] {
+      glob = List("Eask")
+      check = "eask analyze --strict"
+    }
+    ["eask-license"] {
+      glob = List("Eask", "license", "**/*.el")
+      check = "eask lint license --strict"
+    }
+    ["elisp-compile-tests"] {
+      glob = elispGlob
+      check = "eask compile --strict \"limen*-tests.el\""
+    }
+  },
+  new Mapping<String, Step> {
+    ...elisp.heavy
+    ...rust.heavy
+    ["extension-test"] {
+      glob = List("extensions/**")
+      check = "eask run script test-extensions"
+    }
+  },
+  new Mapping<String, Step> { ...elisp.fixers; ...rust.fixers }
+)

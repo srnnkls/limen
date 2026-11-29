@@ -561,7 +561,7 @@ carry context."
   "Return the holder binary to run."
   (or limen-hooks-io-program
       (executable-find "limen-io")
-      (expand-file-name "io/target/release/limen-io" (limen-hooks--tree))))
+      (expand-file-name "target/release/limen-io" (limen-hooks--tree))))
 
 (defun limen-hooks--io-context-events ()
   "Return, per provider, the events whose hook can carry context."

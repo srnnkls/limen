@@ -5,6 +5,21 @@ git = "https://github.com/emacs-jupyter/jupyter.git"
 git = "https://github.com/xenodium/agent-shell.git"
 exclude = ["CLAUDE.md", "GEMINI.md"]
 
+[sources.loqui-common]
+repo = "srnnkls/loqui"
+root = "blueprints/common"
+rev = "c54f239d28188c8a98e7360d7bfa7a38bf6b2861"
+
+[sources.loqui-elisp]
+repo = "srnnkls/loqui"
+root = "blueprints/elisp"
+rev = "c54f239d28188c8a98e7360d7bfa7a38bf6b2861"
+
+[sources.loqui-rust]
+repo = "srnnkls/loqui"
+root = "blueprints/rust"
+rev = "c54f239d28188c8a98e7360d7bfa7a38bf6b2861"
+
 [targets."resources/emacs-jupyter"]
 path = "./resources/emacs-jupyter"
 layout = "flat"
@@ -14,3 +29,32 @@ sources = ["jupyter"]
 path = "./resources/agent-shell"
 layout = "flat"
 sources = ["agent-shell"]
+
+[targets.loqui]
+path = "."
+
+[targets.loqui.sources.loqui-common]
+collapse = false
+take = [
+  { "gate.pkl" = ".loqui/hk/gate.pkl" },
+  { "mise.toml" = ".config/mise/conf.d/loqui.toml" },
+]
+
+[targets.loqui.sources.loqui-elisp]
+collapse = false
+take = [
+  { "hk.pkl" = ".loqui/hk/elisp.pkl" },
+  { "strict.el" = ".loqui/elisp/strict.el" },
+]
+
+[targets.loqui.sources.loqui-rust]
+collapse = false
+take = [
+  { "hk.pkl" = ".loqui/hk/rust.pkl" },
+  { "lints.toml" = ".loqui/rust/lints.toml" },
+  { "rustfmt.toml" = "rustfmt.toml" },
+  { "clippy.toml" = "clippy.toml" },
+]
+
+[targets.loqui.hooks]
+on_change = ["mise run loqui merge-lints"]
