@@ -1015,12 +1015,6 @@ nothing to snapshot."
     (should (seq-contains-p events "UserPromptSubmit"))
     (should (seq-contains-p events "SessionStart"))))
 
-(ert-deftest limen-hooks-io-recognizes-its-installed-command ()
-  (should (limen-hooks--handler-p '((command . "/x/io/target/release/limen-io hook claude"))
-                                  "claude"))
-  (should (limen-hooks--handler-p '((command . "limen hook claude")) "claude"))
-  (should-not (limen-hooks--handler-p '((command . "limen-io hook codex")) "claude")))
-
 (ert-deftest limen-hooks-io-answers-a-prompt-hook-through-the-holder ()
   (let ((program (limen-hooks--io-program)))
     (skip-unless (file-executable-p program))

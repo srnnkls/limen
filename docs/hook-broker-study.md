@@ -51,7 +51,7 @@ Spawning any executable outside the system volume shows a p90 of 10–20 ms and 
 
 ### Processes
 
-- `limen-io hook <harness>`: a native one-shot shim, the same Rust binary as the holder, registered by absolute path; `bin/limen hook` hands off to it. Outside a session Limen or Herdr knows it exits at once. Otherwise it sends the hook's frame (harness, session, Herdr server and pane, working directory, payload) to the holder over the socket, prints the answer, acknowledges after printing, and exits 0. It fails open in every case.
+- `limen-io hook <harness>`: a native one-shot shim, the same Rust binary as the holder. Hooks stay registered as `limen hook <harness>`, and `bin/limen` execs `limen-io` from `PATH`, else from the build tree. Outside a session Limen or Herdr knows it exits at once. Otherwise it sends the hook's frame (harness, session, Herdr server and pane, working directory, payload) to the holder over the socket, prints the answer, acknowledges after printing, and exits 0. It fails open in every case.
 - `limen-io serve`: the holder, a child Emacs starts with `make-process`. It reads stdin, writes stdout and serves the socket on separate threads, and exits on stdin EOF. It journals every event and holds late answers in a key-value store.
 - Emacs: serves the holder's requests through `limen-server-dispatch`, the same entry the blocking `emacsclient` path used, so subscribers, rendering and delivery accounting stay as they are. It writes no hook files.
 
@@ -124,14 +124,14 @@ Emacs
 | D7 | Where hook bookkeeping runs | A lean Rust child of Emacs, `limen io`, in the same binary as the hook | A standalone daemon: launchd lifecycle and outlives Emacs, with no context to serve without it. A dynamic module: results still return through a pipe, a crash kills Emacs. A worker Emacs: single-threaded too | G2, G6 |
 | D8 | How prompt context is produced | Rendered by Emacs on `UserPromptSubmit` with deadline d and the last block as fallback | Facts pushed per change with the holder selecting per session: never waits, but costs disclosure per dirty root on every navigation, needs every change site marked, and its memoized cost is unmeasured | G2, G3 over G1 |
 | D9 | Store | A key-value store behind a Cozo-style storage interface, SQLite first, opened only by the holder; hooks reach it through the socket and spool files while it is down | SQLite written by hooks: busy waits at p99 0.3–1.0 s under 25 writers. sira: its exclusive root lock admits one process, so it could only be the holder's private store, which needs no engine; a cross-process reader would change its root lock, version retirement, log visibility and error mapping | G1, G4, G6 |
-| D10 | Hook shim | Native Rust, registered by absolute path, sharing a small serde-only crate with anax's event and wire types | The shell shim: about 25 executions per event, p50 107–193 ms | G1, G5 |
+| D10 | Hook shim | Native Rust, reached through `limen hook`, sharing a small serde-only crate with anax's event and wire types | The shell shim: about 25 executions per event, p50 107–193 ms | G1, G5 |
 | D11 | Ownership | `flock` plus socket, the holder lives and dies with the owning Emacs | Owner symlink and `draining`/`alive` files | G4, G6 |
 | D12 | `limen context` and CLI reads | Keep `emacsclient` for now; a holder route for CLI reads comes once hooks run through it | Route them through the holder at once: CLI reads are interactive and rare, unlike hooks | G1 |
 
 ## Open questions
 
 - d: 50 ms against the observed render (about 9 ms) and garbage-collection pauses (mean 158 ms).
-- The exec tail: shim p90/p99 at its absolute install path on an unloaded machine, and whether `syspolicyd` causes it.
+- The exec tail: `limen hook` p90/p99 through the launcher on an unloaded machine, and whether `syspolicyd` causes it.
 - Subscriber cost per event, measured on its own.
 - A shared crate with anax: anax's own concurrent-hook loss (its shared SQLite store saves 2 of 32 parallel events) is anax's to fix; the crate carries only types.
 

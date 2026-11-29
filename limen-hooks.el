@@ -240,15 +240,10 @@ dropped, so a function hands over text only when `context' says so.")
             (list (format "Unsupported hook provider %s" provider)))))
 
 (defun limen-hooks--default-command ()
-  "Return the absolute command installed hooks run.
-The built holder binary answers without a shell; failing it, the `limen'
-launcher."
+  "Return the absolute `limen' launcher for installed hooks."
   (shell-quote-argument
-   (let ((program (limen-hooks--io-program)))
-     (if (file-executable-p program)
-         program
-       (or (executable-find "limen")
-           (expand-file-name "bin/limen" (limen-hooks--tree)))))))
+   (or (executable-find "limen")
+       (expand-file-name "bin/limen" (limen-hooks--tree)))))
 
 (defun limen-hooks-command-line (provider)
   "Return the shell command installed for PROVIDER."
@@ -267,7 +262,7 @@ launcher."
   "Return non-nil when HANDLER is Limen's hook for PROVIDER."
   (let ((command (alist-get 'command handler)))
     (and (stringp command)
-         (string-match-p (format "limen\\(?:-io\\)?['\"]? hook %s\\'" provider) command))))
+         (string-match-p (format "limen['\"]? hook %s\\'" provider) command))))
 
 (defun limen-hooks--read-settings (file)
   "Return the parsed JSON object in FILE, or nil when it is missing or empty."
