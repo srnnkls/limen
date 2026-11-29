@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "anax-event"
 version = "0.0.0"
-source = "git+file:///Users/srnnkls/projects/anax?branch=feat%2Fevent-crate#f311a44711bf2d8df7a16f23421761edfde4a2f9"
+source = "git+https://github.com/srnnkls/anax#951b3e955509140963463c2122438f775a465709"
 dependencies = [
  "serde",
  "serde_json",
