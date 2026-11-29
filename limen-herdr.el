@@ -225,8 +225,13 @@ An alist of project root and a plist of `:harness', `:model' and
 `:effort'.  `limen-herdr-project-dispatch' sets them; `savehist-mode'
 keeps them.")
 
-(with-eval-after-load 'savehist
+(defvar savehist-additional-variables)
+
+(defun limen-herdr--keep-project-settings ()
+  "Have `savehist-mode' save `limen-herdr-project-settings'."
   (add-to-list 'savehist-additional-variables 'limen-herdr-project-settings))
+
+(add-hook 'savehist-save-hook #'limen-herdr--keep-project-settings)
 
 (defvar limen-herdr-launch-settings nil
   "Settings a launch binds to stand in for its project's.")
