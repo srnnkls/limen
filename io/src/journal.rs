@@ -100,8 +100,8 @@ impl<S: Storage> Journal<S> {
         if !replay {
             tx.put(&unacked_key(id), b"")?;
         }
-        if let Some(oldest) = (id + 1).checked_sub(self.keep) {
-            tx.del_range(EVENTS, &event_key(oldest))?;
+        if let Some(dropped) = id.checked_sub(self.keep) {
+            tx.del(&event_key(dropped))?;
         }
         tx.commit()?;
         Ok(id)
