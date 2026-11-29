@@ -386,7 +386,7 @@ RULE-FACE draws the rule, `limen-message-rule-face' when nil."
   "Return PARTS as the blocks the pane stacks, held apart and off its edge.
 A block is its text consed onto the room kept beneath it.  The last
 keeps `limen-message-headroom', and each message behind the recap
-`limen-message-message-gap\=' under it.  Cera puts the space in, so the
+`limen-message-message-gap\\=' under it.  Cera puts the space in, so the
 pane says how far apart its parts stand rather than drawing it."
   (let ((last (1- (length parts))))
     (seq-map-indexed
@@ -1247,7 +1247,7 @@ whole of it was read."
         (error (limen-message--unavailable state))))))
 
 (defun limen-message--count (state &optional lost)
-  "Ask for the record count of STATE\='s session, and read back from there.
+  "Ask for the record count of STATE\\='s session, and read back from there.
 Reading the session has memex take in what it said since it was last
 scanned.
 A session that holds nothing is gone as far as the field is concerned,
@@ -1415,7 +1415,7 @@ neither has one whose answer comes to nothing once it is normalized."
                        limen-message--recaps))))
 
 (defun limen-message--hold-recap (state key recap)
-  "Keep RECAP under KEY, and as the last word of STATE\='s session.
+  "Keep RECAP under KEY, and as the last word of STATE\\='s session.
 A recap outlives the field it was asked for, so that the next one opened
 starts with what the session last said rather than the turn before it."
   (when (>= (hash-table-count limen-message--summaries) 32)
