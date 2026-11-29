@@ -484,7 +484,7 @@ case ${1-} in
         if [ -z "${LIMEN_SESSION:-}" ] && [ "${HERDR_ENV:-}" != 1 ]; then
             exit 0
         fi
-        io=${LIMEN_IO:-${0%/*}/../io/target/release/limen-io}
+        io=${LIMEN_IO:-$(command -v limen-io || echo "${0%/*}/../io/target/release/limen-io")}
         [ ! -x "$io" ] || exec "$io" hook "$2"
         method=hook
         provider=$2

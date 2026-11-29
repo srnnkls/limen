@@ -525,7 +525,7 @@ reported and skipped."
 
 (defcustom limen-hooks-io-program nil
   "The `limen-io' binary that serves hooks.
-Nil runs the one built in Limen's tree."
+Nil runs the one on `exec-path', else the one built in Limen's tree."
   :type '(choice (const nil) file)
   :group 'limen-hooks)
 
@@ -564,6 +564,7 @@ carry context."
 (defun limen-hooks--io-program ()
   "Return the holder binary to run."
   (or limen-hooks-io-program
+      (executable-find "limen-io")
       (expand-file-name "io/target/release/limen-io" (limen-hooks--tree))))
 
 (defun limen-hooks--io-context-events ()
