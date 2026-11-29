@@ -8,17 +8,17 @@ exclude = ["CLAUDE.md", "GEMINI.md"]
 [sources.loqui-common]
 repo = "srnnkls/loqui"
 root = "blueprints/common"
-rev = "c54f239d28188c8a98e7360d7bfa7a38bf6b2861"
+rev = "cfdda1195eb383ddd7c0d1b46a4143d45721f135"
 
 [sources.loqui-elisp]
 repo = "srnnkls/loqui"
 root = "blueprints/elisp"
-rev = "c54f239d28188c8a98e7360d7bfa7a38bf6b2861"
+rev = "cfdda1195eb383ddd7c0d1b46a4143d45721f135"
 
 [sources.loqui-rust]
 repo = "srnnkls/loqui"
 root = "blueprints/rust"
-rev = "c54f239d28188c8a98e7360d7bfa7a38bf6b2861"
+rev = "cfdda1195eb383ddd7c0d1b46a4143d45721f135"
 
 [targets."resources/emacs-jupyter"]
 path = "./resources/emacs-jupyter"
@@ -45,6 +45,7 @@ collapse = false
 take = [
   { "hk.pkl" = ".loqui/hk/elisp.pkl" },
   { "strict.el" = ".loqui/elisp/strict.el" },
+  { "mise.toml" = ".config/mise/conf.d/loqui-elisp.toml" },
 ]
 
 [targets.loqui.sources.loqui-rust]
