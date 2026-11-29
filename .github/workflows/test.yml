@@ -26,14 +26,10 @@ jobs:
         with:
           version: ${{ matrix.emacs-version }}
 
-      - uses: emacs-eask/setup-eask@master
-        with:
-          version: snapshot
-
-      - run: eask install-deps --dev
-
       - uses: Swatinem/rust-cache@v2
 
       - uses: jdx/mise-action@v5
+
+      - run: eask install-deps --dev
 
       - run: mise run loqui:check
