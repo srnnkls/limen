@@ -519,9 +519,8 @@ prefix argument, set the options first in `limen-workon-dispatch'."
   :group 'limen-workon
   (if limen-workon-mode
       (progn
-        (limen-workon--attach)
-        (with-eval-after-load 'herdr-status
-          (when limen-workon-mode (limen-workon--attach))))
+        (require 'herdr-status nil t)
+        (limen-workon--attach))
     (limen-workon--detach)))
 
 (provide 'limen-workon)

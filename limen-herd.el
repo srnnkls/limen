@@ -930,14 +930,12 @@ An agent recorded here is never taken for an arrival later."
   (limen-herd--seed)
   (limen-herd--enqueue #'limen-herd--sync-awareness))
 
-(defun limen-herd--attach-when-loaded ()
-  "Attach the menus once the dashboard and herd packages are loaded."
-  (limen-herd--attach-menu)
-  (limen-herd--attach-dashboard)
-  (with-eval-after-load 'herdr-herd
-    (when limen-herd-mode (limen-herd--attach-menu)))
-  (with-eval-after-load 'herdr-status
-    (when limen-herd-mode (limen-herd--attach-dashboard))))
+(defun limen-herd--attach ()
+  "Attach the menus of the herd and dashboard packages that are installed."
+  (when (require 'herdr-herd nil t)
+    (limen-herd--attach-menu))
+  (when (require 'herdr-status nil t)
+    (limen-herd--attach-dashboard)))
 
 ;;; Listing
 
@@ -1019,12 +1017,12 @@ removes the events again where nothing else needs them."
     (add-hook 'herdr-herd-sent-functions #'limen-herd--on-sent)
     (add-hook 'herdr-agent-event-functions #'limen-herd--on-herdr-event)
     (limen-herd--subscribe)
-    (limen-herd--attach-when-loaded)
+    (limen-herd--attach)
     (limen-hooks-subscribe "herd" :events limen-herd--events
                            :provider-events (limen-herd--provider-events)
                            :function #'limen-herd--on-event)
-    (with-eval-after-load 'herdr-herd
-      (when limen-herd-mode (limen-herd--start))))
+    (when (featurep 'herdr-herd)
+      (limen-herd--start)))
    (t
     (remove-hook 'herdr-herd-protocol-functions #'limen-herd--protocol)
     (remove-hook 'herdr-herd-sent-functions #'limen-herd--on-sent)
