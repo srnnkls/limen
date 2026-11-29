@@ -3,14 +3,16 @@
 mod mem;
 mod sqlite;
 
-pub use mem::MemStorage;
-pub use sqlite::SqliteStorage;
+pub use mem::{MemStorage, MemTx};
+pub use sqlite::{SqliteStorage, SqliteTx};
 
 /// A failure of the storage engine.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    /// SQLite failed.
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    /// A read transaction was asked to write.
     #[error("write in a read transaction")]
     ReadOnly,
 }

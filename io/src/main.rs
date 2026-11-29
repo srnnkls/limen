@@ -1,3 +1,6 @@
+//! `limen-io`: `hook <provider>` runs one hook through the holder; `serve` runs the holder.
+#![forbid(unsafe_code)]
+
 use std::process::ExitCode;
 
 use limen_io::holder::{self, HolderError, NOT_OWNER};

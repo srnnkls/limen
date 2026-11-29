@@ -29,12 +29,16 @@ const HOOK_TIMEOUT: Duration = Duration::from_secs(3);
 /// A failure that stops the holder.
 #[derive(Debug, thiserror::Error)]
 pub enum HolderError {
+    /// The socket, the lock or a pipe to Emacs failed.
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// The journal could not be read or written.
     #[error(transparent)]
     Journal(#[from] JournalError),
+    /// The store could not be opened.
     #[error(transparent)]
     Store(#[from] crate::store::StoreError),
+    /// Another holder holds the runtime's lock.
     #[error("another holder owns the runtime")]
     NotOwner,
 }
@@ -55,6 +59,7 @@ pub struct Holder<S> {
 
 /// One answered hook: its output, and the held texts it delivers once printed.
 pub struct Answered {
+    /// What the hook prints.
     pub output: String,
     delivery: Option<Delivery>,
 }
