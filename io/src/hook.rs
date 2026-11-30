@@ -1,6 +1,5 @@
 //! A hook event: the frame the shim hands over, and the event it is once a session owns it.
 
-use anax_event::{ClaudeHookSource, EventSource, HarnessEvent};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
@@ -199,18 +198,6 @@ impl HookEvent {
         self.name.as_ref()
     }
 
-    /// The payload in anax's harness-neutral vocabulary, for harnesses anax parses.
-    #[must_use]
-    pub fn normalized(&self) -> Option<HarnessEvent> {
-        match self.frame.provider {
-            Provider::Claude => {
-                let text = std::str::from_utf8(&self.frame.payload).ok()?;
-                ClaudeHookSource::default().ingest(text).into_iter().next()
-            }
-            Provider::Codex | Provider::Pi | Provider::Omp => None,
-        }
-    }
-
     /// The request Emacs's `limen-server-dispatch` takes, Base64-encoded.
     #[must_use]
     pub fn dispatch_request(&self) -> String {
@@ -251,7 +238,6 @@ mod base64_bytes {
 #[cfg(test)]
 mod tests {
     use super::{EventName, HookEvent, HookFrame, Provider, SessionKey};
-    use anax_event::{HarnessEvent, SessionEvent};
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
 
@@ -304,16 +290,10 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_event_and_its_anax_form() {
+    fn reads_the_event_name() {
         let event = prompt(None);
         assert_eq!(event.name(), Some(&EventName::UserPromptSubmit));
         assert!(event.name().is_some_and(EventName::awaits_emacs));
-        assert_eq!(
-            event.normalized(),
-            Some(HarnessEvent::Persisted(SessionEvent::TurnStarted {
-                prompt: Some("hi".into())
-            }))
-        );
     }
 
     #[test]

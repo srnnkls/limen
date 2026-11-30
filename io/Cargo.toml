@@ -8,7 +8,6 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
-anax-event = { git = "https://github.com/srnnkls/anax" }
 base64 = "0.22"
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

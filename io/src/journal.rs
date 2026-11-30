@@ -1,9 +1,7 @@
 //! The holder's durable state over a [`Storage`]: hook events, Emacs's acknowledgements,
 //! and the answers held for a session's next hook.
 
-use anax_event::wire;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::hook::{HookEvent, SessionKey};
 use crate::store::{Storage, StoreError, StoreTx, prefix_end};
@@ -29,8 +27,6 @@ pub struct Record {
     pub replay: bool,
     /// The request Emacs dispatches, Base64-encoded.
     pub request: String,
-    /// The payload in anax's wire form, for harnesses anax parses.
-    pub normalized: Option<Value>,
 }
 
 /// A failure to read or write the journal.
@@ -93,10 +89,6 @@ impl<S: Storage> Journal<S> {
             at_ms,
             replay,
             request: event.dispatch_request(),
-            normalized: event
-                .normalized()
-                .map(|normalized| serde_json::to_value(wire::Event::from(&normalized)))
-                .transpose()?,
         };
         let mut tx = self.storage.transact(true)?;
         let id = match tx.get(NEXT)? {
@@ -228,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn numbers_events_in_arrival_order_and_keeps_their_anax_form() {
+    fn numbers_events_in_arrival_order() {
         let mut journal = Journal::new(MemStorage::default(), 100);
         let first = journal
             .record(&event("UserPromptSubmit"), 1, false)
@@ -237,7 +229,6 @@ mod tests {
         assert!(first < second);
         let record = journal.event(second).unwrap().unwrap();
         assert_eq!(record.name.as_deref(), Some("Stop"));
-        assert!(record.normalized.is_some());
     }
 
     #[test]
