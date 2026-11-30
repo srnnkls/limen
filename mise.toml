@@ -1,5 +1,6 @@
 [tools]
 node = "latest"
+rust = { version = "1.100.1", components = "clippy,rustfmt" }
 
 [tasks.install-extensions]
 description = "Link the harness extensions into Pi's and Oh My Pi's extension directories"

@@ -133,7 +133,7 @@ mod tests {
             Path::new("/work"),
             var,
         );
-        assert!(output.is_empty());
+        assert_eq!(output, b"");
         let spooled: Vec<_> = std::fs::read_dir(runtime.spool()).unwrap().collect();
         assert_eq!(spooled.len(), 1);
     }
@@ -155,7 +155,7 @@ mod tests {
             Path::new("/"),
             var,
         );
-        assert!(output.is_empty());
+        assert_eq!(output, b"");
         assert!(!dir.path().join("spool").exists());
     }
 }
