@@ -8,17 +8,17 @@ exclude = ["CLAUDE.md", "GEMINI.md"]
 [sources.loqui-common]
 repo = "srnnkls/loqui"
 root = "blueprints/common"
-rev = "ca217e299c0920c57733f426f59d00912b1b0ff0"
+rev = "df0f98871ccbffd9fa488c9630275aba050765ac"
 
 [sources.loqui-elisp]
 repo = "srnnkls/loqui"
 root = "blueprints/elisp"
-rev = "ca217e299c0920c57733f426f59d00912b1b0ff0"
+rev = "df0f98871ccbffd9fa488c9630275aba050765ac"
 
 [sources.loqui-rust]
 repo = "srnnkls/loqui"
 root = "blueprints/rust"
-rev = "ca217e299c0920c57733f426f59d00912b1b0ff0"
+rev = "df0f98871ccbffd9fa488c9630275aba050765ac"
 
 [targets."resources/emacs-jupyter"]
 path = "./resources/emacs-jupyter"
