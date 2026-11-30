@@ -244,7 +244,7 @@ mod tests {
             .collect();
         assert_eq!(pending, vec![live]);
         journal.acknowledge(live).unwrap();
-        assert!(journal.unacknowledged().unwrap().is_empty());
+        assert_eq!(journal.unacknowledged().unwrap(), Vec::new());
     }
 
     #[test]

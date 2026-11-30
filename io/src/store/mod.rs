@@ -143,7 +143,10 @@ pub(crate) mod tests {
         tx.del_range(b"a/", &prefix_end(b"a/")).unwrap();
         tx.commit().unwrap();
         let tx = storage.transact(false).unwrap();
-        assert!(tx.range_scan(b"a/", &prefix_end(b"a/")).unwrap().is_empty());
+        assert_eq!(
+            tx.range_scan(b"a/", &prefix_end(b"a/")).unwrap(),
+            Vec::new()
+        );
         assert!(tx.exists(b"b/1").unwrap());
     }
 
