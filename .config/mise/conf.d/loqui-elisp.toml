@@ -1,3 +1,3 @@
 [tools]
 node = "24.13.1"
-"npm:@emacs-eask/cli" = "0.12.9"
+"npm:@emacs-eask/cli" = { version = "0.12.9", allow_low_downloads = true }

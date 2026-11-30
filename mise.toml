@@ -21,4 +21,4 @@ description = "Run the ERT suites and the extension tests"
 run = ["eask test ert $(ls limen*-tests.el)", "eask run script test-extensions"]
 
 [tasks.loqui]
-file = "git::https://github.com/srnnkls/loqui.git//bin/loqui?ref=cfdda1195eb383ddd7c0d1b46a4143d45721f135"
+file = "git::https://github.com/srnnkls/loqui.git//bin/loqui?ref=5ff3928ce414ec42aef90f5cb76af7ef5f0eed9c"
