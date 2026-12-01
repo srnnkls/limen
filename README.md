@@ -37,10 +37,10 @@ Limen needs Emacs 29.1 or newer. On Emacs 30 or newer, install it with `use-pack
 ```
 
 On Emacs 29, run `M-x package-vc-install RET https://github.com/srnnkls/limen RET`. On Doom Emacs,
-add this to `packages.el`; `bin` and `extensions` carry the command and the Pi extensions:
+add this to `packages.el`:
 
 ```elisp
-(package! limen :recipe (:host github :repo "srnnkls/limen" :files (:defaults "bin" "extensions")))
+(package! limen :recipe (:host github :repo "srnnkls/limen"))
 ```
 
 Agents run the `limen` command, which starts `limen-io` for hooks. Each release carries both for
@@ -53,12 +53,21 @@ mise use -g github:srnnkls/limen
 The command reaches Emacs through `emacsclient`, so Emacs must run a server: `M-x server-start`,
 or `(server-start)` in your init file.
 
-Pi and Oh My Pi load Limen through the two extensions in `extensions/`. Link them where those
-harnesses discover extensions, from the package directory:
+Pi and Oh My Pi load Limen through the two extensions in `extensions/`, which each release carries
+with their package manifest. Name the installed release in Pi's `~/.pi/agent/settings.json`:
 
-```sh
-cd ~/.emacs.d/elpa/limen && mise run install-extensions
+```json
+{ "packages": ["~/.local/share/mise/installs/github-srnnkls-limen/latest"] }
 ```
+
+and in Oh My Pi's `~/.omp/agent/config.yml`:
+
+```yaml
+extensions:
+  - ~/.local/share/mise/installs/github-srnnkls-limen/latest
+```
+
+`mise where github:srnnkls/limen` prints the release directory when mise installs elsewhere.
 
 The integrations load only when you ask for them: herdr.el for agent panes,
 [cera](https://github.com/srnnkls/cera) for the message field,

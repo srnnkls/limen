@@ -14,7 +14,7 @@ targets = [
   "x86_64-apple-darwin",
 ]
 installers = ["shell"]
-include = ["bin/limen"]
+include = ["bin/limen", "package.json", "extensions/"]
 create-release = true
 dispatch-releases = true
 pr-run-mode = "plan"

@@ -284,9 +284,9 @@ directories commands are written in; PREFIX goes before their names."
 
 (defun limen-provider-extension-directory ()
   "Return the directory holding the packaged harness extensions.
-`mise run install-extensions' links them into the harness's own
-extension directory, which is where Pi and Oh My Pi discover them, in a
-pane Limen launched and in one it only adopted alike."
+Pi and Oh My Pi load them through the manifest in the release's
+`package.json', in a pane Limen launched and in one it only adopted
+alike."
   (expand-file-name
    "extensions"
    (file-name-directory (or (locate-library "limen-provider") load-file-name))))

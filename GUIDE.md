@@ -772,9 +772,9 @@ opening characters to their functions.
 
 ## Pi and Oh My Pi
 
-Pi and Oh My Pi load extensions, not settings-file hooks. `mise run install-extensions` links both
-of Limen's into `~/.pi/agent/extensions` and `~/.omp/agent/extensions` (`PI_HOME` and `OMP_HOME`
-move those):
+Pi and Oh My Pi load extensions, not settings-file hooks. Each release carries both of Limen's
+with their package manifest, and each harness's settings name the release
+([Installation](README.md#installation)):
 
 - `limen-hooks` translates the harness's events into Limen's hook events and runs `limen hook`,
   so context, the herd, the dashboard columns and edit review work as they do for Claude Code.
