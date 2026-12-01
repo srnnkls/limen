@@ -43,12 +43,11 @@ add this to `packages.el`; `bin` and `extensions` carry the command and the Pi e
 (package! limen :recipe (:host github :repo "srnnkls/limen" :files (:defaults "bin" "extensions")))
 ```
 
-Agents run the `limen` command from the package's `bin/` directory, so put it on `PATH`. The
-package directory is `limen` under `package-user-dir` for `package-vc`, and `straight/repos/limen`
-in Doom's local directory:
+Agents run the `limen` command, which starts `limen-io` for hooks. Each release carries both for
+Linux and macOS; install them with mise:
 
 ```sh
-ln -s ~/.emacs.d/elpa/limen/bin/limen ~/.local/bin/limen
+mise use -g github:srnnkls/limen
 ```
 
 The command reaches Emacs through `emacsclient`, so Emacs must run a server: `M-x server-start`,
