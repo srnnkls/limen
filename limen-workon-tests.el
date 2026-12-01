@@ -142,7 +142,10 @@ answers (ok . \"\")."
 
 (ert-deftest limen-workon-roots-new-worktrees-in-the-main-worktree ()
   (let* ((root (file-name-as-directory (file-truename (make-temp-file "limen-workon" t))))
-         (default-directory root))
+         (default-directory root)
+         ;; A git hook exports GIT_DIR, which would point these commands at the enclosing repository.
+         (process-environment (seq-remove (lambda (entry) (string-prefix-p "GIT_" entry))
+                                          process-environment)))
     (unwind-protect
         (progn
           (call-process "git" nil nil nil "init" "-q")
