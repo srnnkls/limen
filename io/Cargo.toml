@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.89"
 description = "Limen's hook shim and the holder that serves hooks while Emacs drains."
 license = "GPL-3.0-or-later"
+repository = "https://github.com/srnnkls/limen"
 publish = false
 
 [dependencies]
@@ -19,3 +20,6 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[package.metadata.dist]
+dist = true

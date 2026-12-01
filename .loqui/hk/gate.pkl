@@ -18,7 +18,6 @@ local pins: Steps = new {
       ".github/workflows/**",
       ".github/dependabot.yml",
       ".github/dependabot.yaml",
-      ".github/jactionlint.yaml",
       "**/action.yml",
       "**/action.yaml"
     )

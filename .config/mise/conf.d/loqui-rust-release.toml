@@ -1,0 +1,3 @@
+[tools]
+release-plz = "0.4.3"
+cargo-dist = "0.34.0"

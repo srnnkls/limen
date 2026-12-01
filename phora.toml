@@ -8,17 +8,22 @@ exclude = ["CLAUDE.md", "GEMINI.md"]
 [sources.loqui-common]
 repo = "srnnkls/loqui"
 root = "blueprints/common"
-rev = "df0f98871ccbffd9fa488c9630275aba050765ac"
+rev = "58149fc35597a968b1c4202b89193187e35c781b"
 
 [sources.loqui-elisp]
 repo = "srnnkls/loqui"
 root = "blueprints/elisp"
-rev = "df0f98871ccbffd9fa488c9630275aba050765ac"
+rev = "58149fc35597a968b1c4202b89193187e35c781b"
 
 [sources.loqui-rust]
 repo = "srnnkls/loqui"
 root = "blueprints/rust"
-rev = "df0f98871ccbffd9fa488c9630275aba050765ac"
+rev = "58149fc35597a968b1c4202b89193187e35c781b"
+
+[sources.loqui-rust-release]
+repo = "srnnkls/loqui"
+root = "blueprints/rust-release"
+rev = "58149fc35597a968b1c4202b89193187e35c781b"
 
 [targets."resources/emacs-jupyter"]
 path = "./resources/emacs-jupyter"
@@ -55,6 +60,16 @@ take = [
   { "lints.toml" = ".loqui/rust/lints.toml" },
   { "rustfmt.toml" = "rustfmt.toml" },
   { "clippy.toml" = "clippy.toml" },
+]
+
+[targets.loqui.sources.loqui-rust-release]
+collapse = false
+take = [
+  { "hk.pkl" = ".loqui/hk/rust-release.pkl" },
+  { "cliff.toml" = ".loqui/rust-release/cliff.toml" },
+  { "dist/release.yml" = ".loqui/rust-release/release.yml" },
+  { "release-plz.yml" = ".github/workflows/release-plz.yml" },
+  { "mise.toml" = ".config/mise/conf.d/loqui-rust-release.toml" },
 ]
 
 [targets.loqui.hooks]

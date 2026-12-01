@@ -23,6 +23,11 @@ run = "hk fix --all"
 description = "Fail when managed loqui files drifted from the pinned blueprints"
 run = ["phora sync --frozen --force", "git diff --exit-code"]
 
+# The runner at the tip of loqui's main; `loqui update` pins `[tasks.loqui]` to that commit.
+[tasks."loqui:tip"]
+hide = true
+file = "git::https://github.com/srnnkls/loqui.git//bin/loqui?ref=main"
+
 [tasks."loqui:update"]
-description = "Refetch the loqui runner, move the blueprints to its commit, then gate"
-run = ["mise run --no-cache loqui update", "hk check --all"]
+description = "Move the loqui runner and blueprints to the tip of loqui's main, then gate"
+run = ["mise run --no-cache loqui:tip update", "hk check --all"]

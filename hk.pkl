@@ -2,6 +2,7 @@ amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.
 import ".loqui/hk/gate.pkl"
 import ".loqui/hk/elisp.pkl"
 import ".loqui/hk/rust.pkl"
+import ".loqui/hk/rust-release.pkl" as rustRelease
 
 local elispGlob = List("**/*.el", "Eask")
 
@@ -9,6 +10,7 @@ hooks = gate.standard(
   new Mapping<String, Step> {
     ...elisp.fast
     ...rust.fast
+    ...rustRelease.fast
     ["eask-analyze"] {
       glob = List("Eask")
       check = "eask analyze --strict"
@@ -25,10 +27,11 @@ hooks = gate.standard(
   new Mapping<String, Step> {
     ...elisp.heavy
     ...rust.heavy
+    ...rustRelease.heavy
     ["extension-test"] {
       glob = List("extensions/**")
       check = "eask run script test-extensions"
     }
   },
-  new Mapping<String, Step> { ...elisp.fixers; ...rust.fixers }
+  new Mapping<String, Step> { ...elisp.fixers; ...rust.fixers; ...rustRelease.fixers }
 )

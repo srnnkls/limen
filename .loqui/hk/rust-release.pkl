@@ -1,0 +1,24 @@
+import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"
+
+local releaseGlob = List(
+  "dist-workspace.toml",
+  "**/Cargo.toml",
+  ".github/workflows/*.yml",
+  ".loqui/rust-release/release.yml"
+)
+
+fast: Mapping<String, Config.Step> = new {
+  // A workspace without a binary has no dist-workspace.toml and no cargo-dist.
+  // release.yml is loqui's copy; `dist generate` keeps the rest of cargo-dist's output.
+  ["rust-release-dist"] {
+    glob = releaseGlob
+    check = "test ! -f dist-workspace.toml || { diff -u .loqui/rust-release/release.yml .github/workflows/release.yml && dist generate --check; }"
+    fix = "test ! -f dist-workspace.toml || { cp .loqui/rust-release/release.yml .github/workflows/release.yml && dist generate; }"
+  }
+}
+
+heavy: Mapping<String, Config.Step> = new {}
+
+fixers: Mapping<String, Config.Step> = new {
+  ["rust-release-dist"] = (fast["rust-release-dist"]) { check = null }
+}

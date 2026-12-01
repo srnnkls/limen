@@ -28,3 +28,7 @@ expect_used = "warn"
 codegen-units = 1
 lto = "thin"
 strip = true
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
