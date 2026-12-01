@@ -584,7 +584,7 @@ is non-nil.
 | `HERDR_SOCKET_PATH`, `HERDR_PANE_ID` | `limen hook` | the Herdr server and pane the hook ran in |
 | `CLAUDE_CONFIG_DIR` | Emacs | Claude Code's configuration directory; default `~/.claude` |
 | `CODEX_HOME` | Emacs | Codex's directory; default `~/.codex` |
-| `PI_HOME`, `OMP_HOME` | Emacs, `mise run install-extensions` | Pi's and Oh My Pi's directories; default `~/.pi`, `~/.omp` |
+| `PI_HOME`, `OMP_HOME` | Emacs | Pi's and Oh My Pi's directories; default `~/.pi`, `~/.omp` |
 
 Codex reads its bearer token from `LIMEN_MCP_TOKEN`, which the launch arguments name.
 
@@ -594,8 +594,6 @@ Codex reads its bearer token from `LIMEN_MCP_TOKEN`, which the launch arguments 
 | --- | --- | --- |
 | `$CLAUDE_CONFIG_DIR/settings.json` | `limen-hooks-install` | Claude Code's `hooks` entries running `limen hook claude` |
 | `$CODEX_HOME/hooks.json` | `limen-hooks-install` | Codex's `hooks` entries running `limen hook codex` |
-| `$PI_HOME/agent/extensions/limen-hooks`, `limen-mcp` | `mise run install-extensions` | links to `extensions/` |
-| `$OMP_HOME/agent/extensions/limen-hooks`, `limen-mcp` | `mise run install-extensions` | links to `extensions/` |
 
 Limen reads, and never writes, Claude Code's `sessions/*.json` for session names, the skill
 directories `skills/` under each harness directory and under `.claude/`, `.codex/`, `.pi/` or

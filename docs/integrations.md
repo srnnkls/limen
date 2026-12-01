@@ -60,9 +60,9 @@ route can only be handed to a process at launch.
 
 ### Pi and Oh My Pi
 
-Both harnesses take extensions instead of hook commands. `mise run install-extensions` links the
-two in `extensions/` into `~/.pi/agent/extensions` and `~/.omp/agent/extensions`, where the
-harness finds them in any pane, launched or adopted.
+Both harnesses take extensions instead of hook commands. Each harness's settings name the
+installed release, whose `package.json` declares the two in `extensions/`, so the harness loads
+them in any pane, launched or adopted.
 
 `extensions/limen-hooks` translates the harness's events into Limen's
 [hook payload](hook-payload.md) and runs `limen hook pi` or `limen hook omp`:
