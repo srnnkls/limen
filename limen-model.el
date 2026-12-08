@@ -143,26 +143,31 @@ every answer."
               ((not (string-empty-p model))))
     (limen-model--name model)))
 
-(defun limen-model--default-effort (provider)
-  "Return the effort level PROVIDER's settings start a session on, or nil."
+(defun limen-model--default-effort (provider &optional model)
+  "Return the effort level PROVIDER's settings start a session on, or nil.
+MODEL's own entry under `modelSettings' stands over the general one."
   (when-let* ((entry (limen-provider provider))
               (settings (limen-provider-hook-settings entry))
               (file (funcall settings))
               ((file-readable-p file)))
     (condition-case nil
-        (let ((level (alist-get 'effortLevel
-                                (with-temp-buffer
-                                  (insert-file-contents file)
-                                  (json-parse-buffer :object-type 'alist)))))
+        (let* ((json (with-temp-buffer
+                       (insert-file-contents file)
+                       (json-parse-buffer :object-type 'alist)))
+               (level (or (and model
+                               (alist-get 'effortLevel
+                                          (alist-get (intern model)
+                                                     (alist-get 'modelSettings json))))
+                          (alist-get 'effortLevel json))))
           (and (stringp level) (not (string-empty-p level)) level))
       (error nil))))
 
-(defun limen-model-effort (file &optional provider)
+(defun limen-model-effort (file &optional provider model)
   "Return the effort the session PROVIDER writes to FILE runs at, or nil.
 The level last set in the session stands; a session that set none runs
-at the one its provider's settings start a session on."
+at the one its provider's settings start MODEL on."
   (or (limen-transcript-effort file provider)
-      (limen-model--default-effort (or provider 'claude))))
+      (limen-model--default-effort (or provider 'claude) model)))
 
 (defun limen-model-label (model effort)
   "Return MODEL as it is reported, followed by EFFORT when there is one."
@@ -176,7 +181,7 @@ at the one its provider's settings start a session on."
 Without EFFORT, the one PROVIDER's TRANSCRIPT runs at is reported."
   (limen-model-report server pane model
                       (or effort
-                          (and transcript (limen-model-effort transcript provider)))))
+                          (and transcript (limen-model-effort transcript provider model)))))
 
 (defun limen-model--report-transcript (server pane transcript provider)
   "Report the model PROVIDER's TRANSCRIPT last answered with to PANE on SERVER."

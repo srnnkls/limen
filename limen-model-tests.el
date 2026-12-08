@@ -187,6 +187,24 @@
       (delete-file transcript)
       (delete-directory directory t))))
 
+(ert-deftest limen-model-starts-a-model-on-its-own-effort ()
+  "A model's `modelSettings' effort stands over the general one."
+  (let* ((directory (make-temp-file "limen-model-settings" t))
+         (process-environment (cons (concat "CLAUDE_CONFIG_DIR=" directory)
+                                    process-environment))
+         (transcript (make-temp-file "limen-model" nil ".jsonl"
+                                     "{\"type\":\"assistant\"}\n")))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "settings.json" directory)
+            (insert "{\"effortLevel\":\"medium\","
+                    "\"modelSettings\":{\"claude-opus-5-5\":{\"effortLevel\":\"high\"}}}"))
+          (should (equal (limen-model-effort transcript 'claude "claude-opus-5-5") "high"))
+          (should (equal (limen-model-effort transcript 'claude "claude-fable-5-2") "medium"))
+          (should (equal (limen-model-effort transcript 'claude) "medium")))
+      (delete-file transcript)
+      (delete-directory directory t))))
+
 (provide 'limen-model-tests)
 ;;; limen-model-tests.el ends here
 
