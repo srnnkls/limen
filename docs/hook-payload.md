@@ -113,3 +113,7 @@ every reader of an agent's usage in Emacs goes through, and report the same as l
 hc terminal for readers outside it. Herdr owns the label names, `herdr-usage-model-token` and
 `herdr-usage-context-token`, and Limen follows them: `limen-model-token` and `limen-usage-token`
 are nil by default, which means whatever Herdr reads. Set a string only for a reader of your own.
+
+Every hook that names its `session_id` and runs in an hc terminal labels that terminal
+`agent_session=<session_id>`, once per session, so herdr can tell which conversation the terminal
+runs: hc itself knows the terminal, not the harness's session.

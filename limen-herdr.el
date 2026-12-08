@@ -758,6 +758,38 @@ socket resolves to, so both are resolved to the one key."
   "Return the key the pane of Herdr agent ENTRY is known by."
   (cons (herdr--entry-server entry) (alist-get 'pane_id entry)))
 
+(declare-function herdr-api-terminal-label "ext:herdr-api" (labels terminal))
+
+(defvar limen-herdr--labelled-sessions (make-hash-table :test #'equal)
+  "The agent session each (SERVER . TERMINAL) was last labelled with.")
+
+(defun limen-herdr--label-session (server terminal session)
+  "Label hc TERMINAL on the core socket SERVER with its agent SESSION.
+A core that cannot be reached is not worth interrupting a hook over, so
+the label is dropped and tried again on the next hook."
+  (let ((key (cons (limen-server-key server) terminal)))
+    (unless (equal (gethash key limen-herdr--labelled-sessions) session)
+      (condition-case nil
+          (let ((herdr-socket-path server))
+            (require 'herdr-api nil t)
+            (herdr-api-terminal-label `((agent_session . ,session)) terminal)
+            (puthash key session limen-herdr--labelled-sessions))
+        (error nil)))))
+
+(defun limen-herdr-note-session (server terminal session)
+  "Have hc TERMINAL on the core socket SERVER carry the harness SESSION id.
+The hook that names the session runs in the terminal, and hc reports no
+session of its own, so the terminal's `agent_session' label is how
+herdr learns which conversation it runs.  The label is set once the
+hook's process filter has returned."
+  (when (and (stringp server) (not (string-empty-p server))
+             (stringp terminal) (not (string-empty-p terminal))
+             (stringp session) (not (string-empty-p session))
+             (not (equal (gethash (cons (limen-server-key server) terminal)
+                                  limen-herdr--labelled-sessions)
+                         session)))
+    (run-at-time 0 nil #'limen-herdr--label-session server terminal session)))
+
 (defcustom limen-herdr-name-timeout 20
   "Seconds `limen-herdr-agent-name' waits for Claude before deriving a name.
 Claude answers in four to eight seconds, more under load."
