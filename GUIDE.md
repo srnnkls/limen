@@ -561,13 +561,13 @@ tells each member what the others do:
 ```
 
 There are four kinds of notice: `online` (a member came up), `prompt` (it started a turn),
-`finished` (it ended one) and `exited`. A member receives nothing until it subscribes. Press `n`
+`finished` (it ended one) and `exited`. A member receives nothing until it subscribes. Press `N`
 in Herdr's herd menu on an agent in `herdr-status` to open `limen-herd-dispatch`: `o`, `p`,
 `f` and `x` toggle a kind for the agents at point or in the region; `a`, `n` and `d` set all,
 none, or `limen-herd-default-events`; `A`, `N` and `D` do the same for the whole herd at point.
-The choice is stored in the pane label as `notify:KIND,...` next to `herd:NAME`, so it survives
-restarts, and an agent can read or change its own with `herdr pane list` and
-`herdr pane rename`.
+The choice is stored as the label `notify=KIND,...` on the agent's hc terminal, next to
+`herd=NAME`, so it lasts as long as the terminal, and an agent can read or change its own with
+`hc get $HC_TERMINAL_ID` and `hc label $HC_TERMINAL_ID notify=KIND,...`.
 
 Notices come from Herdr's agent states, so every harness Herdr detects takes part. A member whose
 hooks reach Emacs reports the same turns with more detail: a `prompt` notice repeats the first

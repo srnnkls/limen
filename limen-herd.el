@@ -15,8 +15,8 @@
 ;; states report those for any harness; where a member's hooks reach
 ;; Emacs they report the same turns earlier and with the prompt text, and
 ;; a hooked turn silences its state change.  A member receives only the
-;; kinds of notice it subscribed to, which its pane label records next to
-;; the herd, and `limen-herd-mode' gates the whole thing.  Notices are
+;; kinds of notice it subscribed to, which a label on its hc terminal
+;; records next to the herd's, and `limen-herd-mode' gates the whole thing.  Notices are
 ;; never typed into a pane: they wait, and reach the member with its next
 ;; prompt or tool call as hook context the user does not see.
 ;;
@@ -35,21 +35,18 @@
 (require 'limen-hooks)
 
 (declare-function herdr-herd-dispatch "ext:herdr-herd" ())
-(declare-function herdr-herd-live-agents "ext:herdr-herd" (&optional session))
+(declare-function herdr-herd-live-agents "ext:herdr-herd" ())
 (declare-function herdr-herd-of-entry "ext:herdr-herd" (entry))
 (declare-function herdr-herd-member-entries "ext:herdr-herd" (herd &optional agents))
 (declare-function herdr-herd-label "ext:herdr-herd" (herd))
-(declare-function herdr-herd-label-token "ext:herdr-herd" (label prefix))
-(declare-function herdr-herd-label-with-token "ext:herdr-herd" (label prefix value))
 (declare-function herdr-herd-notice "ext:herdr-herd" (herd text))
 (declare-function herdr-herd-entry-brief "ext:herdr-herd" (entry))
 (declare-function herdr-herd--roster-line "ext:herdr-herd" (entry))
 (declare-function herdr-herd-at-point "ext:herdr-herd" ())
-(declare-function herdr-herd--rename "ext:herdr-herd" (entry label))
 (declare-function herdr-herd--refresh "ext:herdr-herd" ())
 (declare-function herdr-herd--section-value "ext:herdr-herd" (type))
-(declare-function herdr-herd--read-session "ext:herdr-herd" (&optional prompt))
-(declare-function herdr-herd--read-entries "ext:herdr-herd" (session &optional prompt))
+(declare-function herdr-herd--read-entries "ext:herdr-herd" (&optional prompt))
+(declare-function herdr-api-terminal-label "ext:herdr-api" (labels terminal))
 (declare-function herdr-agent--subscribe-if-live "ext:herdr-agent" (server-key))
 (declare-function herdr-entry-directory "ext:herdr" (entry))
 (declare-function herdr-workspace-label "ext:herdr" (directory))
@@ -93,8 +90,9 @@ answer notices.  Keep `herdr-herd-notice-prefix' among them."
   :type '(repeat string)
   :group 'limen-herd)
 
-(defcustom limen-herd-label-prefix "notify:"
-  "What opens the label word listing an agent's subscriptions."
+(defcustom limen-herd-label "notify"
+  "The hc terminal label listing an agent's subscriptions.
+Its value is the notice kinds, separated by commas."
   :type 'string
   :group 'limen-herd)
 
@@ -169,7 +167,7 @@ Arrivals are announced like this; do not reply."
   "The prompt each agent session is working on and whether it is herd traffic.")
 
 (defvar limen-herd--held (make-hash-table :test #'equal)
-  "Notices waiting for the hook context of each agent session.")
+  "Notices waiting for the hook context of each (SERVER . TERMINAL).")
 
 (defvar limen-herd--overrides (make-hash-table :test #'equal)
   "Workspace labels mapped to `on' or `off', overriding the global setting.")
@@ -217,22 +215,18 @@ Arrivals are announced like this; do not reply."
 
 (defun limen-herd-subscriptions (entry)
   "Return the notice kinds the agent of Herdr ENTRY subscribed to."
-  (when-let* ((value (herdr-herd-label-token (alist-get 'pane_label entry)
-                                             limen-herd-label-prefix)))
+  (when-let* ((value (alist-get (intern limen-herd-label) (alist-get 'tokens entry)))
+              ((stringp value)))
     (seq-filter (lambda (kind) (memq kind limen-herd--kinds))
                 (mapcar #'intern (split-string value "," t)))))
 
-(defun limen-herd--rename (entry label)
-  "Give ENTRY's pane LABEL."
-  (herdr-herd--rename entry label))
-
 (defun limen-herd--set-subscriptions (entry kinds)
-  "Subscribe ENTRY's agent to exactly KINDS."
+  "Subscribe ENTRY's agent to exactly KINDS, labelling its hc terminal.
+No kinds remove the label."
   (let ((kinds (seq-filter (lambda (kind) (memq kind kinds)) limen-herd--kinds)))
-    (limen-herd--rename entry
-                        (herdr-herd-label-with-token
-                         (alist-get 'pane_label entry) limen-herd-label-prefix
-                         (and kinds (mapconcat #'symbol-name kinds ","))))))
+    (herdr-api-terminal-label
+     (list (cons (intern limen-herd-label) (mapconcat #'symbol-name kinds ",")))
+     (alist-get 'terminal_id entry))))
 
 (defun limen-herd-subscribe (entries kinds)
   "Add KINDS to what the agents of ENTRIES receive."
@@ -337,7 +331,8 @@ agent session changed, makes them stale."
     (let ((entry (limen-herd--known-agent key)))
       (cond
        ((null entry)
-        (unless (member (alist-get 'agent_status terminal) '(nil "unknown"))
+        (when (or (alist-get 'agent_session terminal)
+                  (not (member (alist-get 'agent_status terminal) '(nil "unknown"))))
           (setq limen-herd--snapshot nil)))
        ((not (and (equal (alist-get 'name terminal) (alist-get 'name entry))
                   (equal (alist-get 'tokens terminal) (alist-get 'tokens entry))
@@ -376,8 +371,8 @@ AGENTS are the live agents and TEXT-FUNCTION makes the notice."
 
 (defun limen-herd--whisper (member text)
   "Add TEXT to the context MEMBER's next prompt or tool call carries."
-  (when-let* ((id (alist-get 'value (alist-get 'agent_session member))))
-    (puthash id (append (gethash id limen-herd--held) (list text))
+  (when-let* ((key (limen-herd--entry-key member)))
+    (puthash key (append (gethash key limen-herd--held) (list text))
              limen-herd--held)))
 
 (defun limen-herd--enqueue (function &rest arguments)
@@ -431,16 +426,21 @@ SELF is the sender's entry where the caller has it."
           (dolist (member recipients)
             (funcall transport member text)))))))
 
-(defun limen-herd--take-held (id)
-  "Return every notice waiting for agent session ID as one text, forgetting it."
-  (when-let* ((held (gethash id limen-herd--held)))
-    (remhash id limen-herd--held)
+(defun limen-herd--payload-key (payload)
+  "Return the terminal key of the agent whose hook sent PAYLOAD, or nil."
+  (limen-herd--pane-key (alist-get 'server payload) (alist-get 'pane payload)))
+
+(defun limen-herd--take-held (payload)
+  "Return every notice waiting for PAYLOAD's agent as one text, forgetting it."
+  (when-let* ((key (limen-herd--payload-key payload))
+              (held (gethash key limen-herd--held)))
+    (remhash key limen-herd--held)
     (string-join held "\n")))
 
-(defun limen-herd--forget (id)
-  "Drop everything kept for agent session ID."
+(defun limen-herd--forget (id key)
+  "Drop everything kept for agent session ID in the terminal KEY."
   (remhash id limen-herd--prompts)
-  (remhash id limen-herd--held))
+  (when key (remhash key limen-herd--held)))
 
 (defun limen-herd--finished-text (record payload)
   "Return the finished notice as a function of a name.
@@ -455,8 +455,7 @@ RECORD is the prompt the turn worked on and PAYLOAD the Stop hook's."
 
 (defun limen-herd--hook-seen (payload kind)
   "Note that a hook reported KIND for PAYLOAD's pane, dropping any fallback."
-  (when-let* ((key (limen-herd--pane-key (alist-get 'server payload)
-                                         (alist-get 'pane payload))))
+  (when-let* ((key (limen-herd--payload-key payload)))
     (puthash (cons key kind) (float-time) limen-herd--hooked)
     (when-let* ((timer (gethash (cons key kind) limen-herd--timers)))
       (cancel-timer timer)
@@ -488,9 +487,9 @@ to herdr is queued, so the hook answers without waiting on it."
              (limen-herd--enqueue #'limen-herd--broadcast
                                   payload 'prompt
                                   (lambda (name) (format "%s started: \"%s\"." name clipped)))))
-         (and (alist-get 'context payload) (limen-herd--take-held id))))
+         (and (alist-get 'context payload) (limen-herd--take-held payload))))
       ("PostToolUse"
-       (and (alist-get 'context payload) (limen-herd--take-held id)))
+       (and (alist-get 'context payload) (limen-herd--take-held payload)))
       ("Stop"
        (limen-herd--hook-seen payload 'finished)
        (let ((record (gethash id limen-herd--prompts)))
@@ -505,7 +504,7 @@ to herdr is queued, so the hook answers without waiting on it."
                             payload 'exited
                             (lambda (name)
                               (format "%s exited (%s)." name (or (alist-get 'reason payload) "ended"))))
-       (limen-herd--enqueue #'limen-herd--forget id)
+       (limen-herd--enqueue #'limen-herd--forget id (limen-herd--payload-key payload))
        nil))))
 
 ;;; Herdr state changes
@@ -643,8 +642,8 @@ SERVER-KEY names the core the event came from."
   "Return the protocol paragraph telling a joining member about notices."
   (format "\
 Notices of peers' events (online,prompt,finished,exited) are opt-in by
-a pane label word, e.g. `herdr pane rename <pane> \"%sfinished,exited\"'."
-          limen-herd-label-prefix))
+a terminal label: hc label $HC_TERMINAL_ID %s=finished,exited"
+          limen-herd-label))
 
 ;;; Aware workspaces
 
@@ -812,7 +811,7 @@ workspace without a setting of its own follows."
 (defun limen-herd--targets ()
   "Return the agent entries the menu acts on."
   (or (when-let* ((entry (limen-herd--entry-at-point))) (list entry))
-      (herdr-herd--read-entries (herdr-herd--read-session))))
+      (herdr-herd--read-entries)))
 
 (defun limen-herd--herd-targets ()
   "Return every member of the herd at point."
@@ -914,18 +913,18 @@ workspace without a setting of its own follows."
 (defun limen-herd--attach-menu ()
   "Reach the menu from the herd menu."
   (when (and (limen-herd--prefix-loaded-p 'herdr-herd-dispatch)
-             (not (ignore-errors (transient-get-suffix 'herdr-herd-dispatch "n"))))
+             (not (ignore-errors (transient-get-suffix 'herdr-herd-dispatch "N"))))
     (transient-append-suffix 'herdr-herd-dispatch "R"
-      '("n" "notices" limen-herd-dispatch))))
+      '("N" "notices" limen-herd-dispatch))))
 
 (defun limen-herd--detach-menu ()
   "Take the menu out of the herd menu again."
   (when (and (limen-herd--prefix-loaded-p 'herdr-herd-dispatch)
              (eq (plist-get (cdr (ignore-errors
-                                   (transient-get-suffix 'herdr-herd-dispatch "n")))
+                                   (transient-get-suffix 'herdr-herd-dispatch "N")))
                             :command)
                  'limen-herd-dispatch))
-    (transient-remove-suffix 'herdr-herd-dispatch "n")))
+    (transient-remove-suffix 'herdr-herd-dispatch "N")))
 
 (defun limen-herd--start ()
   "Record the agents herdr reports and introduce those of aware workspaces.
@@ -958,9 +957,7 @@ An agent recorded here is never taken for an arrival later."
     (herd . ,(when-let* (((fboundp 'herdr-herd-of-entry))
                          (herd (herdr-herd-of-entry entry)))
                (herdr-herd-label herd)))
-    (notify . ,(vconcat (and (fboundp 'herdr-herd-label-token)
-                             (mapcar #'symbol-name
-                                     (limen-herd-subscriptions entry)))))))
+    (notify . ,(vconcat (mapcar #'symbol-name (limen-herd-subscriptions entry))))))
 
 (defun limen-herd--label< (one other)
   "Return non-nil when label ONE sorts before OTHER, nil labels last."
@@ -1014,7 +1011,7 @@ ARGUMENTS may name one `workspace' to keep alone."
   "Tell herd members what the others do, as their hooks report it.
 Enabling subscribes the turn hook events, which asks once per provider
 where they are missing after the current command; a member still
-receives nothing until it subscribes, through the `n' menu of the
+receives nothing until it subscribes, through the `N' menu of the
 dashboard.  Agents of an aware workspace are introduced to each other,
 and `A' on the dashboard toggles awareness for its scope.  Disabling
 removes the events again where nothing else needs them."

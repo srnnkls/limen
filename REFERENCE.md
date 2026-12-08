@@ -25,7 +25,7 @@ Every mode is global. Limen binds no global key.
 | `limen-herdr-claude-auto-adopt-mode` | - | adopt the Claude Code agents hc terminals run; turns on `limen-herdr-mode` |
 | `limen-hooks-mode` | - | carry Emacs context on every prompt; subscribes `context`, and `review` under `limen-hooks-review-edits` |
 | `limen-inbox-mode` | - | list pending questions in `herdr-status`; subscribes `inbox` |
-| `limen-herd-mode` | - | send herd notices; subscribes `herd`, binds `n` in `herdr-status` |
+| `limen-herd-mode` | - | send herd notices; subscribes `herd`, binds `N` in the herd menu |
 | `limen-model-mode` | - | report each agent's model to Herdr; subscribes `model` |
 | `limen-usage-mode` | - | report each agent's context use to Herdr; subscribes `context window` |
 | `limen-activity-mode` | - | date each agent in `herdr-status`'s updated column by when it last worked; subscribes `activity` |
@@ -236,14 +236,14 @@ and `limen-inbox-option-section-map`, whose parent is the question map.
 
 | Command | Does |
 | --- | --- |
-| `limen-herd-mode` | send herd notices and bind `n` in `herdr-status` and the herd menu |
+| `limen-herd-mode` | send herd notices and bind `N` in the herd menu |
 | `limen-herd-dispatch` | the notices menu |
 | `limen-herd-subscribe-all`, `limen-herd-unsubscribe-all`, `limen-herd-subscribe-defaults` | set the agents at point, in the region, or read, to all, none, or `limen-herd-default-events` |
 | `limen-herd-herd-subscribe-all`, `limen-herd-herd-unsubscribe-all`, `limen-herd-herd-subscribe-defaults` | the same for every member of the herd at point |
 | `limen-herd-toggle-online`, `limen-herd-toggle-prompt`, `limen-herd-toggle-finished`, `limen-herd-toggle-exited` | toggle one kind |
 | `limen-herd-toggle-awareness` | on `A` in `herdr-status`: flip awareness for the project dashboard's workspace, or globally on the global one |
 
-`limen-herd-dispatch`, on `n` in `herdr-herd-dispatch`:
+`limen-herd-dispatch`, on `N` in `herdr-herd-dispatch`:
 
 | Key | Does |
 | --- | --- |
@@ -257,7 +257,7 @@ and `limen-inbox-option-section-map`, whose parent is the question map.
 | `limen-herd-prompt-length` | integer ≥ 0 | `80` | characters of a prompt a notice repeats |
 | `limen-herd-excerpt-length` | integer ≥ 0 | `0` | characters of the last answer a `finished` notice repeats; 0 leaves it out |
 | `limen-herd-quiet-prefixes` | list of strings | `("[herd " "/herd ")` | prompt openings whose turn ends without a `finished` notice |
-| `limen-herd-label-prefix` | string | `"notify:"` | opening of the pane-label word listing subscriptions |
+| `limen-herd-label` | string | `"notify"` | hc terminal label listing subscriptions, comma-separated |
 | `limen-herd-fallback-delay` | number | `5` | seconds a Herdr state change waits for a hook to report the same turn |
 | `limen-herd-agents-max-age` | number | `30` | seconds the live agents Herdr last reported serve notices before it is asked again; terminal events keep them current meanwhile |
 | `limen-herd-workspace-awareness` | boolean | `nil` | make every workspace's agents aware of each other; a workspace toggled on its project dashboard keeps its own setting |

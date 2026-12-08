@@ -12,16 +12,18 @@
 
 (defun limen-herd-tests--entry (name &rest keys)
   "Return a Herdr agent entry called NAME.
-KEYS may set :status :label :session :workspace :ws.
+KEYS may set :status :herd :notify :workspace :ws.
+:herd and :notify are the `herd' and `notify' labels of its hc terminal,
 :workspace names the editor workspace the agent's directory belongs in,
-:ws the `ws' label of its hc terminal."
+:ws its `ws' label."
   `((name . ,name) (agent . "claude")
     (workspace_id . ,(plist-get keys :ws))
     (foreground_cwd . ,(and (plist-get keys :workspace)
                             (concat "/src/" (plist-get keys :workspace))))
     (agent_status . ,(or (plist-get keys :status) "idle"))
-    (agent_session . ((value . ,(or (plist-get keys :session) name))))
-    (pane_label . ,(plist-get keys :label))
+    (tokens . ,(append (and (plist-get keys :herd) `((herd . ,(plist-get keys :herd))))
+                       (and (plist-get keys :notify)
+                            `((notify . ,(plist-get keys :notify))))))
     (server_key . "/tmp/alpha.sock")
     (terminal_id . ,(concat "term-" name))
     (pane_id . ,(concat "%" name))))
@@ -36,7 +38,8 @@ KEYS may set :status :label :session :workspace :ws.
   "Run BODY with MEMBERS as the herd `limen' and every Herdr call stubbed.
 The sender is the member whose pane the payload names; `prompts' collects
 what `herdr-agent-prompt' received as (TARGET . TEXT), which must stay
-empty, `renames' what `limen-herd--rename' received as (PANE . LABEL),
+empty, `labels' what `herdr-api-terminal-label' received as
+\(TERMINAL . LABELS),
 and `fetches' how often herdr was asked for the live agents."
   (declare (indent 1) (debug (form body)))
   `(let ((limen-herd--prompts (make-hash-table :test #'equal))
@@ -54,15 +57,13 @@ and `fetches' how often herdr was asked for the live agents."
          (limen-herd-fallback-delay 0)
          (members ,members)
          (prompts nil)
-         (renames nil)
+         (labels nil)
          (fetches 0))
-     (ignore renames fetches)
+     (ignore labels fetches)
      (cl-letf (((symbol-function 'herdr-herd-live-agents)
                 (lambda (&rest _) (cl-incf fetches) members))
                ((symbol-function 'herdr-herd-of-entry)
-                (lambda (entry)
-                  (when (string-prefix-p "herd:" (or (alist-get 'pane_label entry) ""))
-                    '("alpha" . "limen"))))
+                (lambda (entry) (alist-get 'herd (alist-get 'tokens entry))))
                ((symbol-function 'herdr-herd-member-entries)
                 (lambda (_herd &optional agents)
                   (seq-filter #'herdr-herd-of-entry agents)))
@@ -71,28 +72,18 @@ and `fetches' how often herdr was asked for the live agents."
                ((symbol-function 'herdr-workspace-label)
                 (lambda (directory) (concat "ws-" (file-name-nondirectory directory))))
                ((symbol-function 'herdr-herd-notice)
-                (lambda (herd text) (format "[herd %s] %s" (cdr herd) text)))
+                (lambda (herd text) (format "[herd %s] %s" herd text)))
                ((symbol-function 'herdr-herd-entry-brief)
                 (lambda (entry) (format "%s (claude, %s)" (alist-get 'name entry)
                                         (alist-get 'pane_id entry))))
                ((symbol-function 'herdr-herd--roster-line)
                 (lambda (entry) (format "  %s %s" (alist-get 'pane_id entry)
                                         (alist-get 'name entry))))
-               ((symbol-function 'herdr-herd-label-token)
-                (lambda (label prefix)
-                  (when (and (stringp label)
-                             (string-match (concat (regexp-quote prefix)
-                                                   "\\([^[:space:]]*\\)")
-                                           label))
-                    (match-string 1 label))))
-               ((symbol-function 'herdr-herd-label-with-token)
-                (lambda (_label prefix value) (and value (concat prefix value))))
                ((symbol-function 'herdr-herd--busy-p)
                 (lambda (member)
                   (member (alist-get 'agent_status member) '("working" "blocked"))))
-               ((symbol-function 'herdr-herd--rename)
-                (lambda (entry label)
-                  (push (cons (alist-get 'pane_id entry) label) renames)))
+               ((symbol-function 'herdr-api-terminal-label)
+                (lambda (new terminal) (push (cons terminal new) labels) nil))
                ((symbol-function 'herdr-herd--refresh) #'ignore)
                ((symbol-function 'herdr--entry-target)
                 (lambda (entry) (alist-get 'terminal_id entry)))
@@ -102,8 +93,8 @@ and `fetches' how often herdr was asked for the live agents."
          (should-not prompts)))))
 
 (defun limen-herd-tests--held (id)
-  "Return the notices waiting for agent session ID's hook context."
-  (gethash id limen-herd--held))
+  "Return the notices waiting for the hook context of agent ID's terminal."
+  (gethash (limen-herd--pane-key "/tmp/alpha.sock" (concat "%" id)) limen-herd--held))
 
 (defun limen-herd-tests--event (event id &rest fields)
   "Answer the hook EVENT from agent ID, then run what it queued."
@@ -118,29 +109,29 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-subscriptions-round-trip-through-the-label ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen notify:finished,exited wip"))
+      (list (limen-herd-tests--entry "a" :herd "limen" :notify "finished,exited"))
     (let ((entry (car members)))
       (should (equal '(finished exited) (limen-herd-subscriptions entry)))
       (limen-herd-subscribe (list entry) '(prompt))
-      (should (equal '("%a" . "notify:prompt,finished,exited") (car renames)))
+      (should (equal '("term-a" (notify . "prompt,finished,exited")) (car labels)))
       (limen-herd-unsubscribe (list entry) '(finished exited))
-      (should (equal '("%a" . nil) (car renames)))
+      (should (equal '("term-a" (notify . "")) (car labels)))
       (limen-herd-toggle (list entry) 'finished)
-      (should (equal '("%a" . "notify:exited") (car renames)))
+      (should (equal '("term-a" (notify . "exited")) (car labels)))
       (limen-herd-toggle (list entry) 'online)
-      (should (equal '("%a" . "notify:online,finished,exited") (car renames)))
+      (should (equal '("term-a" (notify . "online,finished,exited")) (car labels)))
       (limen-herd-subscribe-defaults (list entry))
-      (should (equal '("%a" . "notify:finished,exited") (car renames)))
+      (should (equal '("term-a" (notify . "finished,exited")) (car labels)))
       (should-not (limen-herd-subscriptions
-                   (limen-herd-tests--entry "b" :label "herd:limen notify:bogus"))))))
+                   (limen-herd-tests--entry "b" :herd "limen" :notify "bogus"))))))
 
 (ert-deftest limen-herd-finished-notice-waits-for-each-subscribed-peer-s-hook-context ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:finished")
-            (limen-herd-tests--entry "c" :label "herd:limen notify:finished"
+      (list (limen-herd-tests--entry "a" :herd "limen")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "finished")
+            (limen-herd-tests--entry "c" :herd "limen" :notify "finished"
                                      :status "working")
-            (limen-herd-tests--entry "d" :label "herd:limen"))
+            (limen-herd-tests--entry "d" :herd "limen"))
     (let ((limen-herd-excerpt-length 160)
           (notice "[herd limen] a finished: \"fix the tests\". Said: \"All green.\""))
       (should-not (limen-herd-tests--event
@@ -156,8 +147,8 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-ignores-chatter-turns ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:finished,prompt"))
+      (list (limen-herd-tests--entry "a" :herd "limen")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "finished,prompt"))
     (limen-herd-tests--event "UserPromptSubmit" "a"
                              '(prompt . "[herd limen] b finished."))
     (limen-herd-tests--event "Stop" "a")
@@ -175,8 +166,8 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-online-and-exit-notices ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:online,exited"))
+      (list (limen-herd-tests--entry "a" :herd "limen")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "online,exited"))
     (limen-herd-tests--event "SessionStart" "a" '(source . "compact"))
     (should-not (limen-herd-tests--held "b"))
     (limen-herd-tests--event "SessionStart" "a" '(source . "resume"))
@@ -195,8 +186,8 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-herdr-state-changes-make-notices-without-hooks ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:online,prompt,finished,exited"))
+      (list (limen-herd-tests--entry "a" :herd "limen")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "online,prompt,finished,exited"))
     (limen-herd-tests--observe "%a" "unknown")
     (should-not (limen-herd-tests--held "b"))
     (limen-herd-tests--observe "%a" "idle")
@@ -217,8 +208,8 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-seeding-tells-nobody-about-agents-already-there ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen" :status "working")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:online,finished"))
+      (list (limen-herd-tests--entry "a" :herd "limen" :status "working")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "online,finished"))
     (limen-herd--seed)
     (should (= (hash-table-count limen-herd--states) 2))
     (limen-herd-tests--observe "%a" "working")
@@ -228,8 +219,8 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-a-hooked-turn-silences-its-state-change ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:prompt,finished"))
+      (list (limen-herd-tests--entry "a" :herd "limen")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "prompt,finished"))
     (limen-herd--seed)
     (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "task"))
     (limen-herd-tests--observe "%a" "working")
@@ -248,9 +239,9 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-notices-wait-for-hook-context-when-herdr-sees-the-member-idle ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:prompt,finished")
-            (limen-herd-tests--entry "c" :label "herd:limen notify:finished"
+      (list (limen-herd-tests--entry "a" :herd "limen")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "prompt,finished")
+            (limen-herd-tests--entry "c" :herd "limen" :notify "finished"
                                      :status "working"))
     (limen-herd--seed)
     (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "task"))
@@ -269,8 +260,8 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-a-hook-answers-before-herdr-is-reached ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:prompt,finished"))
+      (list (limen-herd-tests--entry "a" :herd "limen")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "prompt,finished"))
     (let (calls)
       (cl-letf (((symbol-function 'limen-herd--live-agents)
                  (lambda () (push 'agents calls) nil))
@@ -290,7 +281,7 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-an-agent-in-no-herd-sends-nothing ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "b" :label "herd:limen notify:finished"))
+      (list (limen-herd-tests--entry "b" :herd "limen" :notify "finished"))
     (limen-herd-tests--event "UserPromptSubmit" "z" '(prompt . "task"))
     (limen-herd-tests--event "Stop" "z")
     (should (= (hash-table-count limen-herd--held) 0))))
@@ -411,8 +402,8 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-notices-reuse-the-agents-herdr-last-reported ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:prompt"))
+      (list (limen-herd-tests--entry "a" :herd "limen")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "prompt"))
     (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "one"))
     (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "two"))
     (should (= fetches 1))
@@ -425,14 +416,14 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-terminal-events-keep-the-reported-agents-current ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:prompt"))
+      (list (limen-herd-tests--entry "a" :herd "limen")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "prompt"))
     (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "one"))
     (should (= fetches 1))
     (limen-herd--on-herdr-event
      "/tmp/alpha.sock" "status"
      '((pane_id . "%b") (name . "b") (agent . "claude") (agent_status . "working")
-       (agent_session (value . "b"))))
+       (tokens (herd . "limen") (notify . "prompt"))))
     (should (equal (alist-get 'agent_status
                               (limen-herd--known-agent
                                (limen-herd--pane-key "/tmp/alpha.sock" "%b")))
@@ -444,7 +435,7 @@ and `fetches' how often herdr was asked for the live agents."
     (should-not (limen-herd--known-agent (limen-herd--pane-key "/tmp/alpha.sock" "%b")))
     (should (= fetches 1))
     (setq members (append members
-                          (list (limen-herd-tests--entry "c" :label "herd:limen notify:prompt"))))
+                          (list (limen-herd-tests--entry "c" :herd "limen" :notify "prompt"))))
     (limen-herd--on-herdr-event
      "/tmp/alpha.sock" "created"
      '((pane_id . "%c") (name . "c") (agent . "claude") (agent_status . "idle")))
@@ -454,13 +445,13 @@ and `fetches' how often herdr was asked for the live agents."
     (limen-herd--on-herdr-event
      "/tmp/alpha.sock" "labels"
      '((pane_id . "%c") (name . "c") (agent . "claude") (agent_status . "idle")
-       (tokens (herd . "limen")) (agent_session (value . "c"))))
+       (tokens (herd . "limen") (notify . "finished"))))
     (should-not limen-herd--snapshot)))
 
 (ert-deftest limen-herd-an-unknown-sender-has-herdr-asked-once-per-pass ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:prompt"))
+      (list (limen-herd-tests--entry "a" :herd "limen")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "prompt"))
     (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "warm"))
     (should (= fetches 1))
     (limen-herd--on-event "claude" (limen-herd-tests--payload
@@ -477,8 +468,8 @@ and `fetches' how often herdr was asked for the live agents."
 
 (ert-deftest limen-herd-a-drain-that-must-ask-herdr-waits-while-the-user-is-busy ()
   (limen-herd-tests--with-herd
-      (list (limen-herd-tests--entry "a" :label "herd:limen")
-            (limen-herd-tests--entry "b" :label "herd:limen notify:prompt"))
+      (list (limen-herd-tests--entry "a" :herd "limen")
+            (limen-herd-tests--entry "b" :herd "limen" :notify "prompt"))
     (let ((busy t))
       (cl-letf (((symbol-function 'limen-herd--input-busy-p) (lambda () busy)))
         (unwind-protect
@@ -516,12 +507,11 @@ and `fetches' how often herdr was asked for the live agents."
   (limen-herd-tests--with-herd nil
     (let ((agents
            (list (limen-herd-tests--entry "a" :ws "ws-w2"
-                                          :label "herd:limen notify:finished")
+                                          :herd "limen" :notify "finished")
                  (limen-herd-tests--entry "b" :ws "ws-w1" :status "working")
-                 (limen-herd-tests--entry "c" :ws "ws-w2" :label "herd:limen")
+                 (limen-herd-tests--entry "c" :ws "ws-w2" :herd "limen")
                  (limen-herd-tests--entry "d"))))
-      (cl-letf (((symbol-function 'herdr-herd-label)
-                 (lambda (herd) (format "%s/%s" (car herd) (cdr herd))))
+      (cl-letf (((symbol-function 'herdr-herd-label) #'identity)
                 ((symbol-function 'herdr-server-key) (lambda () "/tmp/hc.sock"))
                 ((symbol-function 'herdr-agents)
                  (lambda ()
@@ -540,12 +530,12 @@ and `fetches' how often herdr was asked for the live agents."
           (should (equal (aref (alist-get 'agents (aref workspaces 1)) 0)
                          '((terminal . "term-a") (server . "/tmp/hc.sock") (name . "a")
                            (agent . "claude") (status . "idle")
-                           (herd . "alpha/limen") (notify . ["finished"]))))
+                           (herd . "limen") (notify . ["finished"]))))
           (should (equal (alist-get 'status
                                     (aref (alist-get 'agents (aref workspaces 0)) 0))
                          "working"))
           (should (equal (alist-get 'herds result)
-                         [((name . "alpha/limen") (members . ["term-a" "term-c"]))]))
+                         [((name . "limen") (members . ["term-a" "term-c"]))]))
           (should (json-serialize result :null-object nil :false-object :json-false))
           (let ((one (limen-herd--list '((workspace . "ws-w1")) nil)))
             (should (equal (mapcar (lambda (workspace)
@@ -582,8 +572,8 @@ and `fetches' how often herdr was asked for the live agents."
             (should (memq #'limen-herd--on-sent herdr-herd-sent-functions))
             (should (memq #'limen-herd--on-herdr-event herdr-agent-event-functions))
             (should (equal installed '("herd")))
-            (should (string-match-p "notify:finished,exited"
-                                    (limen-herd--protocol '("alpha" . "limen"))))
+            (should (string-match-p "notify=finished,exited"
+                                    (limen-herd--protocol "limen")))
             (limen-herd-mode -1)
             (should-not (limen-hooks-events))
             (should-not (memq #'limen-herd--on-event limen-hooks-event-functions))
