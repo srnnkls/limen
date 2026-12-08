@@ -4,9 +4,9 @@
 use std::process::ExitCode;
 
 use limen_io::holder::{self, HolderError, NOT_OWNER};
-use limen_io::hook::Provider;
+use limen_io::hook;
+use limen_io::hook::model::Provider;
 use limen_io::runtime::Runtime;
-use limen_io::shim;
 
 const USAGE: &str = "usage: limen-io hook <claude|codex|pi|omp> | limen-io serve";
 
@@ -22,7 +22,7 @@ fn main() -> ExitCode {
         ["hook", provider] => {
             if let Some(provider) = Provider::parse(provider) {
                 let cwd = std::env::current_dir().unwrap_or_default();
-                shim::run(provider, std::io::stdin(), std::io::stdout(), &cwd, var);
+                hook::run(provider, std::io::stdin(), std::io::stdout(), &cwd, var);
             }
             ExitCode::SUCCESS
         }

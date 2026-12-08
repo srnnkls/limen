@@ -49,7 +49,7 @@ impl Runtime {
     /// The holder's store.
     #[must_use]
     pub fn store(&self) -> PathBuf {
-        self.root.join("io.db")
+        self.root.join("io.redb")
     }
 
     /// Where hooks leave events while the holder is down.

@@ -1,23 +1,20 @@
 //! `limen-io hook`: hand one hook event to the holder and print what it answers.
 
+pub mod model;
+pub mod wire;
+
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
-
-use crate::hook::{HookEvent, HookFrame, Provider};
 use crate::runtime::Runtime;
+use model::{Hook, HookFrame, Provider};
+use wire::{ACK, ShimAnswer};
 
 /// The longest a hook waits for the holder's answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
-
-#[derive(Deserialize)]
-struct Answer {
-    output: String,
-}
 
 /// Whether a hook runs inside an agent Limen or Herdr knows, per `var`.
 pub fn in_session(var: &impl Fn(&str) -> Option<String>) -> bool {
@@ -50,11 +47,11 @@ pub fn run(
         cwd: cwd.to_string_lossy().into_owned(),
         payload,
     };
-    let Some(event) = HookEvent::parse(frame) else {
+    let Some(hook) = Hook::parse(frame) else {
         return;
     };
     let runtime = Runtime::from_env(&var);
-    let _ = deliver(&runtime, event.frame(), output);
+    let _ = deliver(&runtime, hook.frame(), output);
 }
 
 fn deliver(runtime: &Runtime, event: &HookFrame, mut output: impl Write) -> io::Result<()> {
@@ -72,12 +69,12 @@ fn deliver(runtime: &Runtime, event: &HookFrame, mut output: impl Write) -> io::
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut answer = String::new();
     reader.read_line(&mut answer)?;
-    let answer: Answer = serde_json::from_str(&answer)?;
+    let answer: ShimAnswer = serde_json::from_str(&answer)?;
     if !answer.output.is_empty() {
         writeln!(output, "{}", answer.output)?;
     }
     output.flush()?;
-    stream.write_all(b"ack\n")
+    stream.write_all(format!("{ACK}\n").as_bytes())
 }
 
 /// Leaves `event` where the next holder replays it from.
@@ -97,7 +94,7 @@ fn spool(runtime: &Runtime, event: &HookFrame) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{in_session, run};
-    use crate::hook::Provider;
+    use crate::hook::model::Provider;
     use crate::runtime::Runtime;
     use std::path::Path;
 
