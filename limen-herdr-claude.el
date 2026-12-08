@@ -16,8 +16,8 @@
 (declare-function herdr-agent-adopt "ext:herdr-agent"
                   (agent &rest arguments) t)
 (declare-function herdr-agent-list "ext:herdr-agent" (&optional server-key))
-(declare-function herdr-herd-live-agents "ext:herdr-herd" (&optional session))
-(declare-function herdr-known-sessions "ext:herdr" ())
+(declare-function herdr-agent-find "ext:herdr-agent" (server-key terminal-id))
+(declare-function herdr-server-key "ext:herdr-core" ())
 (declare-function herdr-agent-session-server "ext:herdr-agent" (session) t)
 (declare-function herdr-agent-session-terminal "ext:herdr-agent" (session) t)
 (defvar herdr-agent-event-functions)
@@ -25,8 +25,7 @@
 (defcustom limen-herdr-claude-auto-adopt-predicate
   #'limen-herdr-claude-adoptable-p
   "Predicate deciding whether automatic adoption accepts an agent.
-The default takes an agent on a herdr session Emacs is attached to,
-working in a known project; see `limen-herdr-claude-own-session-p' and
+The default takes an agent working in a known project; see
 `limen-herdr-claude-known-project-p'."
   :type 'function
   :group 'limen-herdr)
@@ -36,19 +35,12 @@ working in a known project; see `limen-herdr-claude-own-session-p' and
   (when-let* ((cwd (alist-get 'cwd agent)))
     (and (file-directory-p cwd) (project-current nil cwd) t)))
 
-(defun limen-herdr-claude-own-session-p (agent)
-  "Return non-nil when AGENT runs on a herdr session Emacs is attached to.
-A herdr session that merely has a socket on disk - one driven from its
-own terminal - is not Emacs's, and its agents are left alone."
-  (and (member (alist-get 'session agent) (herdr-known-sessions)) t))
-
 (defun limen-herdr-claude-adoptable-p (agent)
-  "Return non-nil when AGENT is Emacs's to adopt: its session and project both."
-  (and (limen-herdr-claude-own-session-p agent)
-       (limen-herdr-claude-known-project-p agent)))
+  "Return non-nil when AGENT is Emacs's to adopt: it works in a known project."
+  (limen-herdr-claude-known-project-p agent))
 
 (defun limen-herdr-claude--read-agent (prompt)
-  "Read a Claude agent with PROMPT from the current Herdr server."
+  "Read a Claude agent with PROMPT from the hc core."
   (let* ((agents
           (seq-filter (lambda (agent) (equal (alist-get 'agent agent) "claude"))
                       (herdr-agent-list)))
@@ -74,11 +66,6 @@ terminal follows when something asks to see it."
   (herdr-agent-adopt
    agent :server-key (or server-key (alist-get 'server_key agent))
    :attach attach :display display))
-
-(defun limen-herdr-claude--agent-for-pane (server-key pane-id)
-  "Return SERVER-KEY's agent in PANE-ID."
-  (cl-find pane-id (herdr-agent-list server-key)
-           :key (lambda (agent) (alist-get 'pane_id agent)) :test #'equal))
 
 (defcustom limen-herdr-claude-adopt-quietly t
   "Whether an adopted agent is taken up out of sight and one at a time.
@@ -151,36 +138,42 @@ asks to see it."
                     (list (cons agent server-key))))
       (limen-herdr-claude--schedule-adoptions))))
 
-(defun limen-herdr-claude--maybe-adopt (server-key type data)
-  "Adopt Claude from Herdr event TYPE and DATA on SERVER-KEY.
+(defun limen-herdr-claude--offer (agent server-key)
+  "Adopt Claude AGENT on SERVER-KEY unless Emacs holds it or the predicate refuses.
 The attachment stays off screen; nothing you are looking at moves."
-  (when (and (equal type "pane.agent_detected")
-             (equal (alist-get 'agent data) "claude")
-             (not (alist-get 'released data)))
-    (when-let* ((agent (limen-herdr-claude--agent-for-pane
-                        server-key (alist-get 'pane_id data)))
-                ((funcall limen-herdr-claude-auto-adopt-predicate agent)))
-      (if limen-herdr-claude-adopt-quietly
-          (limen-herdr-claude--queue-adoption agent server-key)
-        (limen-herdr-claude--adopt-now agent server-key)))))
+  (when-let* (((equal (alist-get 'agent agent) "claude"))
+              (terminal (alist-get 'terminal_id agent))
+              ((not (herdr-agent-find server-key terminal)))
+              ((funcall limen-herdr-claude-auto-adopt-predicate agent)))
+    (if limen-herdr-claude-adopt-quietly
+        (limen-herdr-claude--queue-adoption agent server-key)
+      (limen-herdr-claude--adopt-now agent server-key))))
+
+(defconst limen-herdr-claude--arrival-events
+  '("snapshot" "created" "restarted" "status")
+  "The hc terminal events that may announce a Claude agent.
+A terminal started as a shell names Claude only once its status does.")
+
+(defun limen-herdr-claude--maybe-adopt (server-key type entry)
+  "Adopt Claude from hc event TYPE about terminal ENTRY on SERVER-KEY."
+  (when (member type limen-herdr-claude--arrival-events)
+    (limen-herdr-claude--offer entry server-key)))
 
 (defun limen-herdr-claude--seed ()
   "Queue adoption of every Claude agent already running that the predicate accepts.
-Detection events reach Emacs only for agents that start after it does;
-the ones running before it are taken up here, one idle moment at a time.
-A prompt hook gives context only to a pane Emacs holds a session for,
-so an agent left out here would stay unaware of Emacs."
-  (when (require 'herdr-herd nil t)
-    (condition-case nil
-        (dolist (agent (herdr-herd-live-agents))
-          (when (and (equal (alist-get 'agent agent) "claude")
-                     (funcall limen-herdr-claude-auto-adopt-predicate agent))
-            (limen-herdr-claude--queue-adoption agent (alist-get 'server_key agent))))
-      (error nil))))
+Events reach Emacs only for terminals that change after it subscribes;
+the agents running before it are taken up here, one idle moment at a
+time.  A prompt hook gives context only to a terminal Emacs holds a
+session for, so an agent left out here would stay unaware of Emacs."
+  (condition-case nil
+      (let ((server-key (herdr-server-key)))
+        (dolist (agent (herdr-agent-list server-key))
+          (limen-herdr-claude--offer agent server-key)))
+    (error nil)))
 
 ;;;###autoload
 (define-minor-mode limen-herdr-claude-auto-adopt-mode
-  "Adopt detected Herdr Claude Code agents into Limen.
+  "Adopt the Claude Code agents hc terminals run into Limen.
 Enabling also takes up the Claude agents already running."
   :global t
   :group 'limen-herdr

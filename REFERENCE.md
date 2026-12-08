@@ -22,7 +22,7 @@ Every mode is global. Limen binds no global key.
 | --- | --- | --- |
 | `limen-trail-mode` | - | track visited buffers and settled points |
 | `limen-herdr-mode` | - | wire Herdr agents into Limen; turns on the message-field extension |
-| `limen-herdr-claude-auto-adopt-mode` | - | adopt Claude Code agents Herdr detects; turns on `limen-herdr-mode` |
+| `limen-herdr-claude-auto-adopt-mode` | - | adopt the Claude Code agents hc terminals run; turns on `limen-herdr-mode` |
 | `limen-hooks-mode` | - | carry Emacs context on every prompt; subscribes `context`, and `review` under `limen-hooks-review-edits` |
 | `limen-inbox-mode` | - | list pending questions in `herdr-status`; subscribes `inbox` |
 | `limen-herd-mode` | - | send herd notices; subscribes `herd`, binds `n` in `herdr-status` |
@@ -143,7 +143,7 @@ Lisp interface: `limen-herdr-status`, `limen-herdr-session-for`, `limen-herdr-ag
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `limen-herdr-claude-auto-adopt-predicate` | function | `limen-herdr-claude-adoptable-p` | accepts an agent on a Herdr session Emacs is attached to, working in a known project |
+| `limen-herdr-claude-auto-adopt-predicate` | function | `limen-herdr-claude-adoptable-p` | accepts an agent working in a known project |
 | `limen-herdr-claude-adopt-quietly` | boolean | `t` | adopt out of sight, one agent per idle moment; nil adopts at once |
 | `limen-herdr-claude-adopt-interval` | number | `0.3` | idle seconds between two queued adoptions |
 | `limen-herdr-claude-adopt-attach` | boolean | `nil` | open the terminal of an automatically adopted agent |

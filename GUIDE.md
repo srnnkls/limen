@@ -383,9 +383,8 @@ transport and, with an MCP route, its endpoint.
 An agent Herdr runs but Emacs did not launch, such as one started before Emacs or from Herdr's own
 terminal, has no session and gets no context. *Adoption* gives it one. `M-x
 limen-herdr-claude-adopt`, or `a` in the menu, adopts a Claude Code agent you pick.
-`limen-herdr-claude-auto-adopt-mode`, `m` in the menu, adopts every Claude Code agent that runs on
-a Herdr session Emacs is attached to and works in a known project, both those running now and
-those that appear later. `limen-herdr-claude-auto-adopt-predicate` replaces that test.
+`limen-herdr-claude-auto-adopt-mode`, `m` in the menu, adopts every Claude Code agent an hc
+terminal runs in a known project, both those running now and those that appear later. `limen-herdr-claude-auto-adopt-predicate` replaces that test.
 
 Automatic adoptions happen one at a time, in idle moments `limen-herdr-claude-adopt-interval`
 seconds apart, and open no terminal; `limen-herdr-claude-adopt-quietly` and

@@ -110,12 +110,11 @@ closes the route and the session, and serves both cleanup and the rollback of a 
 
 *Adoption* is Emacs taking up an agent Herdr already runs. *Attachment* is Emacs showing that
 agent's terminal, which `limen-herdr-attached-p` reports; an attached agent is always adopted. A
-prompt hook finds its session by `LIMEN_SESSION`, then by the Herdr server and pane it ran in, so
+prompt hook finds its session by `LIMEN_SESSION`, then by the hc core and terminal it ran in, so
 an adopted agent answers its hooks whether or not its terminal is on screen.
 
-`limen-herdr-claude-auto-adopt-mode` adopts the Claude Code agents that run on the Herdr sessions
-Emacs is attached to (`herdr-known-sessions`) and work in known projects. A Herdr session driven
-from its own terminal is left alone, and its agents get neither context nor review.
+`limen-herdr-claude-auto-adopt-mode` adopts the Claude Code agents that hc terminals run in known
+projects, as the core's terminal events announce them.
 
 `limen-herdr-mode` names and titles Herdr agents through Limen while Herdr's own
 `herdr-agent-name-function` and `herdr-agent-title-function` stand. `limen-herdr-agent-name` asks
