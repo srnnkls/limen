@@ -371,7 +371,8 @@ agent is shown once started and sent PROMPT once ready."
 OPTIONS is the plist `limen-workon--options' returns."
   (let ((root (plist-get place :root))
         (harness (plist-get options :harness))
-        (session (limen-workon--at place (herdr-status-new-agent-session))))
+        (session (and (fboundp 'herdr-status-new-agent-session)
+                      (limen-workon--at place (herdr-status-new-agent-session)))))
     (funcall
      (plist-get item :branch) root options
      (lambda (branch base)
