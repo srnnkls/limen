@@ -114,6 +114,21 @@ hc terminal for readers outside it. Herdr owns the label names, `herdr-usage-mod
 `herdr-usage-context-token`, and Limen follows them: `limen-model-token` and `limen-usage-token`
 are nil by default, which means whatever Herdr reads. Set a string only for a reader of your own.
 
-Every hook that names its `session_id` and runs in an hc terminal labels that terminal
-`agent_session=<session_id>`, once per session, so herdr can tell which conversation the terminal
-runs: hc itself knows the terminal, not the harness's session.
+`limen-io hook` labels the agent's own hc terminal with the harness session it runs, since hc
+knows the terminal and not the conversation in it. One `terminal.label` request sets four labels:
+
+| Label | Value |
+| --- | --- |
+| `session.id` | the payload's `session_id` |
+| `session.path` | its `transcript_path`, removed when the payload has none |
+| `session.source` | the `SessionStart` `source`, removed on any other event |
+| `session.agent` | the harness: `claude`, `codex`, `pi` or `omp` |
+
+It labels on every `SessionStart`, since `/clear`, resume and fork start a new session, and on any
+other event whose `session_id` differs from the one last written to that terminal. The terminal is
+`HC_TERMINAL_ID` on the core at `HC_TERMINAL_SOCKET`. A Claude background job
+(`CLAUDE_CODE_SESSION_KIND=bg`) runs under a daemon that carries some other terminal's
+environment, so its terminal is the one of the interactive session that parked it, read from that
+process's environment. A Claude subagent's hook and a Codex thread nested in the agent label
+nothing. Labelling needs neither Emacs nor the holder, fails silently, and gives up after half a
+second; `bin/limen` without `limen-io` does not label.

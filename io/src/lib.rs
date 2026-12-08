@@ -5,5 +5,6 @@ pub mod delivery;
 pub mod holder;
 pub mod hook;
 pub mod journal;
+pub mod label;
 pub mod runtime;
 pub mod store;

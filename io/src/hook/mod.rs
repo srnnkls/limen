@@ -9,6 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::label;
 use crate::runtime::Runtime;
 use model::{Hook, HookFrame, Provider};
 use wire::{ACK, ShimAnswer};
@@ -33,13 +34,16 @@ pub fn run(
     cwd: &Path,
     var: impl Fn(&str) -> Option<String>,
 ) {
-    if !in_session(&var) {
+    let background = var("CLAUDE_CODE_SESSION_KIND").as_deref() == Some("bg");
+    if !in_session(&var) && !background {
         return;
     }
     let mut payload = Vec::new();
     if input.take(64 << 20).read_to_end(&mut payload).is_err() {
         return;
     }
+    let runtime = Runtime::from_env(&var);
+    label::update(provider, &payload, &runtime, &var, label::process_env);
     let frame = HookFrame {
         provider,
         session: var("LIMEN_SESSION"),
@@ -51,7 +55,6 @@ pub fn run(
     let Some(hook) = Hook::parse(frame) else {
         return;
     };
-    let runtime = Runtime::from_env(&var);
     let _ = deliver(&runtime, hook.frame(), output);
 }
 

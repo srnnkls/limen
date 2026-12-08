@@ -1023,7 +1023,6 @@ waits on it."
            (root (if session
                      (limen-session-project-root session)
                    (limen-request-project-root context)))
-           (_ (limen-herdr-note-session server pane (alist-get 'session_id payload)))
            (answered (or session limen-hooks-answer-unattached))
            (turn-p (member event (limen-hooks--turn-context-events provider)))
            (payload (append payload

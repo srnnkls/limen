@@ -58,6 +58,12 @@ impl Runtime {
         self.root.join("spool")
     }
 
+    /// Where hooks record the session each hc terminal was last labelled with.
+    #[must_use]
+    pub fn labels(&self) -> PathBuf {
+        self.root.join("labels")
+    }
+
     /// Creates the directory with mode 700, refusing one others can enter.
     ///
     /// # Errors

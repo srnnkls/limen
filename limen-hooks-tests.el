@@ -311,33 +311,30 @@
          (limen-herdr-context-fields-functions nil)
          (limen-hooks--pending (make-hash-table :test #'eq))
          (limen-hooks--last (make-hash-table :test #'eq))
-         seen noted)
+         seen)
     (unwind-protect
-        (cl-letf (((symbol-function 'limen-herdr-note-session)
-                   (lambda (&rest arguments) (push arguments noted))))
-          (let ((limen-hooks-event-functions
-                 (list (lambda (provider payload session request)
-                         (push (list provider
-                                     (alist-get 'hook_event_name payload)
-                                     (alist-get 'tool_name payload)
-                                     (alist-get 'server payload)
-                                     (alist-get 'pane payload)
-                                     session
-                                     (limen-request-project-root request))
-                               seen)))))
-            (should (equal (limen-hooks-output
-                            (append (limen-hooks-tests--hook-request
-                                     "claude" "PreToolUse" nil root)
-                                    `((server_base64 . ,(base64-encode-string "/tmp/h.sock" t))
-                                      (pane_base64 . ,(base64-encode-string "%7" t))))
-                            (limen-hooks-tests--request root))
-                           ""))
-            (should (equal seen
-                           `(("claude" "PreToolUse" nil "/tmp/h.sock" "%7" nil ,root))))
-            (should (equal noted '(("/tmp/h.sock" "%7" "agent-1"))))
-            (limen-hooks-output (limen-hooks-tests--hook-request "codex" "Stop" nil root)
-                                (limen-hooks-tests--request root))
-            (should (equal (car seen) `("codex" "Stop" nil nil nil nil ,root)))))
+        (let ((limen-hooks-event-functions
+               (list (lambda (provider payload session request)
+                       (push (list provider
+                                   (alist-get 'hook_event_name payload)
+                                   (alist-get 'tool_name payload)
+                                   (alist-get 'server payload)
+                                   (alist-get 'pane payload)
+                                   session
+                                   (limen-request-project-root request))
+                             seen)))))
+          (should (equal (limen-hooks-output
+                          (append (limen-hooks-tests--hook-request
+                                   "claude" "PreToolUse" nil root)
+                                  `((server_base64 . ,(base64-encode-string "/tmp/h.sock" t))
+                                    (pane_base64 . ,(base64-encode-string "%7" t))))
+                          (limen-hooks-tests--request root))
+                         ""))
+          (should (equal seen
+                         `(("claude" "PreToolUse" nil "/tmp/h.sock" "%7" nil ,root))))
+          (limen-hooks-output (limen-hooks-tests--hook-request "codex" "Stop" nil root)
+                              (limen-hooks-tests--request root))
+          (should (equal (car seen) `("codex" "Stop" nil nil nil nil ,root))))
       (delete-directory root t))))
 
 (ert-deftest limen-hooks-output-tells-a-status-line-its-payload-arrived ()

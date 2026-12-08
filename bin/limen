@@ -48,8 +48,9 @@ hook_help() {
 Answer an agent prompt hook with Emacs context.
 
 Reads the hook payload from standard input and prints the hook's JSON
-output.  Does nothing unless LIMEN_SESSION or HC_TERMINAL_ID is set, gives
-up silently when Emacs does not answer within LIMEN_HOOK_TIMEOUT seconds
+output, and labels the agent's hc terminal with the harness session (see
+docs/hook-payload.md).  Does nothing unless LIMEN_SESSION or HC_TERMINAL_ID
+is set or the hook runs in a Claude background job, gives up silently when Emacs does not answer within LIMEN_HOOK_TIMEOUT seconds
 (3 by default), and never fails the prompt: every error exits 0 without
 output.
 
@@ -481,11 +482,15 @@ case ${1-} in
             claude|codex|pi|omp) [ "$#" -eq 2 ] || usage hook_help ;;
             *) usage hook_help ;;
         esac
-        if [ -z "${LIMEN_SESSION:-}" ] && [ -z "${HC_TERMINAL_ID:-}" ]; then
+        if [ -z "${LIMEN_SESSION:-}" ] && [ -z "${HC_TERMINAL_ID:-}" ] \
+               && [ "${CLAUDE_CODE_SESSION_KIND:-}" != bg ]; then
             exit 0
         fi
         io=${LIMEN_IO:-$(command -v limen-io || echo "${0%/*}/../target/release/limen-io")}
         [ ! -x "$io" ] || exec "$io" hook "$2"
+        if [ -z "${LIMEN_SESSION:-}" ] && [ -z "${HC_TERMINAL_ID:-}" ]; then
+            exit 0
+        fi
         method=hook
         provider=$2
         quiet=true
