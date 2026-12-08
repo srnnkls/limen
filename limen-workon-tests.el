@@ -216,12 +216,10 @@ answers (ok . \"\")."
                (lambda (root branch base callback)
                  (push (list 'worktree root branch base) events)
                  (funcall callback "/repo/.worktrees/feat--q")))
-              ((symbol-function 'herdr-status-new-agent-session)
-               (lambda () (push (list 'asked (point)) events) "cmw"))
               ((symbol-function 'herdr-status-new-agent)
-               (lambda (kind root args session)
+               (lambda (kind root &optional args resume)
                  (setq started (list kind root args limen-herdr-launch-settings
-                                     (current-buffer) (point) session))
+                                     (current-buffer) (point) resume))
                  'session))
               ((symbol-function 'herdr-agent-session-buffer)
                (lambda (_session) (get-buffer-create " *limen-workon-agent*")))
@@ -238,15 +236,14 @@ answers (ok . \"\")."
        '(:harness "codex" :model "gpt-6" :effort "high" :prompt "Keep it small."))
 )
     (should (equal (reverse events)
-                   '((asked 3)
-                     (options (:harness "codex" :model "gpt-6" :effort "high"
+                   '((options (:harness "codex" :model "gpt-6" :effort "high"
                                         :prompt "Keep it small."))
                      (worktree "/repo/" "feat/q" trunk)
                      (prepare "/repo/.worktrees/feat--q" "/repo/"))))
     (should (equal (seq-take started 4)
                    '("codex" "/repo/.worktrees/feat--q" nil
                      (:harness "codex" :model "gpt-6" :effort "high"))))
-    (should (equal (nthcdr 4 started) (list (current-buffer) 3 "cmw")))
+    (should (equal (nthcdr 4 started) (list (current-buffer) 3 nil)))
     (should (equal (buffer-name shown) " *limen-workon-agent*"))
     (should (equal prompted '(session
                               "codex in /repo/.worktrees/feat--q\n\n---\n\nKeep it small.")))

@@ -278,7 +278,7 @@ No kinds remove the label."
 
 (defun limen-herd--entry-key (entry)
   "Return the pane key of the Herdr agent ENTRY, or nil."
-  (limen-herd--pane-key (alist-get 'server_key entry) (alist-get 'pane_id entry)))
+  (limen-herd--pane-key (alist-get 'server_key entry) (alist-get 'terminal_id entry)))
 
 (defun limen-herd--same-pane-p (one other)
   "Return non-nil when agent entries ONE and OTHER run in the same pane."
@@ -605,7 +605,7 @@ STARTED is when herdr reported the change."
 (defun limen-herd--on-herdr-event (server-key type entry)
   "Read the agent status out of hc's TYPE event about terminal ENTRY.
 SERVER-KEY names the core the event came from."
-  (let* ((terminal (alist-get 'pane_id entry))
+  (let* ((terminal (alist-get 'terminal_id entry))
          (key (limen-herd--pane-key server-key terminal)))
     (when key
       (cond

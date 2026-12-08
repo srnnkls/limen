@@ -8,7 +8,6 @@
   "Return the hc terminal entry of an AGENT, Claude by default, called NAME."
   `((agent . ,(or agent "claude")) (agent_status . "idle") (name . ,name)
     (terminal_id . ,(concat "t" name))
-    (pane_id . ,(concat "t" name))
     (cwd . "/tmp")))
 
 (defmacro limen-herdr-claude-tests--with-queue (held &rest body)

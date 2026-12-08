@@ -16,7 +16,7 @@
 
 (defun limen-activity-tests--entry (pane)
   "Return a Claude agent entry running in PANE of the alpha server."
-  `((agent . "claude") (server_key . "/tmp/alpha.sock") (pane_id . ,pane)
+  `((agent . "claude") (server_key . "/tmp/alpha.sock") (terminal_id . ,pane)
     (agent_session . ((value . "s1")))))
 
 (defun limen-activity-tests--transcript (time)

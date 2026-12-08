@@ -33,8 +33,7 @@
 (require 'limen-herdr)
 (require 'herdr-core nil t)
 
-(declare-function herdr-status-new-agent "ext:herdr-status" (&optional kind root args session))
-(declare-function herdr-status-new-agent-session "ext:herdr-status" ())
+(declare-function herdr-status-new-agent "ext:herdr-status" (&optional kind root args resume))
 (declare-function herdr-agent-session-buffer "ext:herdr-agent" (session) t)
 (declare-function herdr-agent-prompt "ext:herdr-agent" (target text))
 (declare-function herdr-agent-prompt-when-ready "ext:herdr-agent" (session text))
@@ -349,8 +348,8 @@ BASE is as a provider's `:branch' gives it."
          (goto-char (plist-get ,place :point)))
        ,@body)))
 
-(defun limen-workon--launch (place session worktree options prompt)
-  "Start the harness OPTIONS name in WORKTREE on SESSION with PROMPT.
+(defun limen-workon--launch (place worktree options prompt)
+  "Start the harness OPTIONS name in WORKTREE with PROMPT.
 `herdr-status-new-agent' starts it as from PLACE's buffer and point; the
 agent is shown once started and sent PROMPT once ready."
   (limen-workon--at place
@@ -359,7 +358,7 @@ agent is shown once started and sent PROMPT once ready."
                   :model (plist-get options :model)
                   :effort (plist-get options :effort)))
            (started (herdr-status-new-agent
-                     (plist-get options :harness) worktree nil session)))
+                     (plist-get options :harness) worktree)))
       (herdr-agent-prompt-when-ready started (limen-workon--prompt-with prompt options))
       (when-let* ((buffer (herdr-agent-session-buffer started))
                   ((buffer-live-p buffer)))
@@ -370,9 +369,7 @@ agent is shown once started and sent PROMPT once ready."
   "Give ITEM its branch and worktree at PLACE and start an agent there on it.
 OPTIONS is the plist `limen-workon--options' returns."
   (let ((root (plist-get place :root))
-        (harness (plist-get options :harness))
-        (session (and (fboundp 'herdr-status-new-agent-session)
-                      (limen-workon--at place (herdr-status-new-agent-session)))))
+        (harness (plist-get options :harness)))
     (funcall
      (plist-get item :branch) root options
      (lambda (branch base)
@@ -383,7 +380,7 @@ OPTIONS is the plist `limen-workon--options' returns."
             (funcall prepare worktree root))
           (funcall (plist-get item :prompt) worktree harness
                    (lambda (prompt)
-                     (limen-workon--launch place session worktree options prompt)))))))))
+                     (limen-workon--launch place worktree options prompt)))))))))
 
 (defun limen-workon-prompt (place item &optional options)
   "Send PLACE's agent ITEM's prompt, with the extra prompt OPTIONS carry.

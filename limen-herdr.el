@@ -756,7 +756,7 @@ socket resolves to, so both are resolved to the one key."
 
 (defun limen-herdr-entry-pane-key (entry)
   "Return the key the pane of Herdr agent ENTRY is known by."
-  (cons (herdr--entry-server entry) (alist-get 'pane_id entry)))
+  (cons (herdr--entry-server entry) (alist-get 'terminal_id entry)))
 
 (defcustom limen-herdr-name-timeout 20
   "Seconds `limen-herdr-agent-name' waits for Claude before deriving a name.
@@ -908,7 +908,7 @@ Each goes by its name's title, or the title its terminal shows."
     (delete-dups
      (delq nil
            (mapcar (lambda (agent)
-                     (unless (equal (alist-get 'pane_id agent) (alist-get 'pane_id entry))
+                     (unless (equal (alist-get 'terminal_id agent) (alist-get 'terminal_id entry))
                        (when-let* ((label (herdr-entry-label agent)))
                          (truncate-string-to-width label 60 nil nil "…"))))
                    (limen-herdr--server-agents server))))))
@@ -939,7 +939,7 @@ conversation has nothing to be named after.  A branch is described from
 the first prompt it was asked on: its title and the turns before it are
 the session it was branched from."
   (let* ((parent (limen-herdr--branch-of entry))
-         (key (and parent (cons (herdr--entry-server entry) (alist-get 'pane_id entry))))
+         (key (and parent (cons (herdr--entry-server entry) (alist-get 'terminal_id entry))))
          (title (alist-get 'terminal_title_stripped entry))
          (title (and (not parent)
                      (stringp title)
@@ -1105,7 +1105,7 @@ A branch still under its parent's label goes by one."
 
 (defun limen-herdr--agent-at (server pane)
   "Return the entry of the agent in terminal PANE on SERVER, or nil."
-  (when-let* ((agent (seq-find (lambda (agent) (equal (alist-get 'pane_id agent) pane))
+  (when-let* ((agent (seq-find (lambda (agent) (equal (alist-get 'terminal_id agent) pane))
                                (limen-herdr--server-agents server))))
     (cons (cons 'server_key server) agent)))
 

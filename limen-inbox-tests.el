@@ -182,8 +182,8 @@
 
 (ert-deftest limen-inbox-groups-questions-by-dashboard-agent-and-keeps-the-rest ()
   (limen-inbox-tests--with-inbox
-    (let ((alpha `((server_key . "/tmp/alpha.sock") (pane_id . "%1") (name . "api")))
-          (beta `((server_key . "/tmp/alpha.sock") (pane_id . "%2") (name . "docs"))))
+    (let ((alpha `((server_key . "/tmp/alpha.sock") (terminal_id . "%1") (name . "api")))
+          (beta `((server_key . "/tmp/alpha.sock") (terminal_id . "%2") (name . "docs"))))
       (limen-inbox-tests--event "PreToolUse" '(tool_name . "AskUserQuestion")
                                 '(tool_use_id . "t1")
                                 (cons 'tool_input limen-inbox-tests--claude-input))
@@ -211,9 +211,9 @@
 
 (ert-deftest limen-inbox-drops-transcript-questions-once-the-agent-is-not-blocked ()
   (limen-inbox-tests--with-inbox
-    (let* ((idle `((server_key . "/tmp/alpha.sock") (pane_id . "%1")
+    (let* ((idle `((server_key . "/tmp/alpha.sock") (terminal_id . "%1")
                    (agent_status . "idle")))
-           (blocked `((server_key . "/tmp/alpha.sock") (pane_id . "%1")
+           (blocked `((server_key . "/tmp/alpha.sock") (terminal_id . "%1")
                       (agent_status . "blocked")))
            (limen-inbox-settle-seconds 10)
            (entry `((id . "call_1") (agent_session . "codex-1")
@@ -1130,7 +1130,7 @@
                                   '(tool_use_id . "t1")
                                   (cons 'tool_input limen-inbox-tests--claude-input))
         (should (equal calls '(nil)))
-        (setq listed '(((pane_id . "%1") (server_key . "/tmp/alpha.sock"))))
+        (setq listed '(((terminal_id . "%1") (server_key . "/tmp/alpha.sock"))))
         (limen-inbox-tests--event "PreToolUse" '(tool_name . "AskUserQuestion")
                                   '(tool_use_id . "t2")
                                   (cons 'tool_input limen-inbox-tests--claude-input))

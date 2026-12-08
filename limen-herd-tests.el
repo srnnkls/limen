@@ -25,12 +25,11 @@ KEYS may set :status :herd :notify :workspace :ws.
                        (and (plist-get keys :notify)
                             `((notify . ,(plist-get keys :notify))))))
     (server_key . "/tmp/alpha.sock")
-    (terminal_id . ,(concat "term-" name))
-    (pane_id . ,(concat "%" name))))
+    (terminal_id . ,(concat "term-" name))))
 
 (defun limen-herd-tests--payload (event id &rest fields)
   (append fields `((hook_event_name . ,event) (session_id . ,id)
-                   (server . "/tmp/alpha.sock") (pane . ,(concat "%" id))
+                   (server . "/tmp/alpha.sock") (pane . ,(concat "term-" id))
                    (context . ,(and (member event '("UserPromptSubmit" "PostToolUse"))
                                     t)))))
 
@@ -75,9 +74,9 @@ and `fetches' how often herdr was asked for the live agents."
                 (lambda (herd text) (format "[herd %s] %s" herd text)))
                ((symbol-function 'herdr-herd-entry-brief)
                 (lambda (entry) (format "%s (claude, %s)" (alist-get 'name entry)
-                                        (alist-get 'pane_id entry))))
+                                        (alist-get 'terminal_id entry))))
                ((symbol-function 'herdr-herd--roster-line)
-                (lambda (entry) (format "  %s %s" (alist-get 'pane_id entry)
+                (lambda (entry) (format "  %s %s" (alist-get 'terminal_id entry)
                                         (alist-get 'name entry))))
                ((symbol-function 'herdr-herd--busy-p)
                 (lambda (member)
@@ -94,7 +93,7 @@ and `fetches' how often herdr was asked for the live agents."
 
 (defun limen-herd-tests--held (id)
   "Return the notices waiting for the hook context of agent ID's terminal."
-  (gethash (limen-herd--pane-key "/tmp/alpha.sock" (concat "%" id)) limen-herd--held))
+  (gethash (limen-herd--pane-key "/tmp/alpha.sock" (concat "term-" id)) limen-herd--held))
 
 (defun limen-herd-tests--event (event id &rest fields)
   "Answer the hook EVENT from agent ID, then run what it queued."
@@ -181,23 +180,23 @@ and `fetches' how often herdr was asked for the live agents."
 (defun limen-herd-tests--observe (terminal status)
   (limen-herd--on-herdr-event
    "/tmp/alpha.sock" "status"
-   `((pane_id . ,terminal) (agent_status . ,status)))
+   `((terminal_id . ,terminal) (agent_status . ,status)))
   (limen-herd-tests--drain))
 
 (ert-deftest limen-herd-herdr-state-changes-make-notices-without-hooks ()
   (limen-herd-tests--with-herd
       (list (limen-herd-tests--entry "a" :herd "limen")
             (limen-herd-tests--entry "b" :herd "limen" :notify "online,prompt,finished,exited"))
-    (limen-herd-tests--observe "%a" "unknown")
+    (limen-herd-tests--observe "term-a" "unknown")
     (should-not (limen-herd-tests--held "b"))
-    (limen-herd-tests--observe "%a" "idle")
-    (limen-herd-tests--observe "%a" "idle")
+    (limen-herd-tests--observe "term-a" "idle")
+    (limen-herd-tests--observe "term-a" "idle")
     (should (equal (limen-herd-tests--held "b") '("[herd limen] a is online.")))
-    (limen-herd-tests--observe "%a" "working")
-    (limen-herd-tests--observe "%a" "blocked")
-    (limen-herd-tests--observe "%a" "idle")
+    (limen-herd-tests--observe "term-a" "working")
+    (limen-herd-tests--observe "term-a" "blocked")
+    (limen-herd-tests--observe "term-a" "idle")
     (limen-herd--on-herdr-event "/tmp/alpha.sock" "finished"
-                                '((pane_id . "%a") (agent_status . "idle")))
+                                '((terminal_id . "term-a") (agent_status . "idle")))
     (limen-herd-tests--drain)
     (should (equal (limen-herd-tests--held "b")
                    '("[herd limen] a is online."
@@ -212,9 +211,9 @@ and `fetches' how often herdr was asked for the live agents."
             (limen-herd-tests--entry "b" :herd "limen" :notify "online,finished"))
     (limen-herd--seed)
     (should (= (hash-table-count limen-herd--states) 2))
-    (limen-herd-tests--observe "%a" "working")
+    (limen-herd-tests--observe "term-a" "working")
     (should-not (limen-herd-tests--held "b"))
-    (limen-herd-tests--observe "%a" "idle")
+    (limen-herd-tests--observe "term-a" "idle")
     (should (equal (limen-herd-tests--held "b") '("[herd limen] a finished a turn.")))))
 
 (ert-deftest limen-herd-a-hooked-turn-silences-its-state-change ()
@@ -223,15 +222,15 @@ and `fetches' how often herdr was asked for the live agents."
             (limen-herd-tests--entry "b" :herd "limen" :notify "prompt,finished"))
     (limen-herd--seed)
     (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "task"))
-    (limen-herd-tests--observe "%a" "working")
+    (limen-herd-tests--observe "term-a" "working")
     (limen-herd-tests--event "Stop" "a")
-    (limen-herd-tests--observe "%a" "idle")
+    (limen-herd-tests--observe "term-a" "idle")
     (should (equal (limen-herd-tests--held "b")
                    '("[herd limen] a started: \"task\"."
                      "[herd limen] a finished: \"task\".")))
     (let ((limen-herd-fallback-delay 5)
-          (key (cons (limen-herd--pane-key "/tmp/alpha.sock" "%a") 'prompt)))
-      (limen-herd-tests--observe "%a" "working")
+          (key (cons (limen-herd--pane-key "/tmp/alpha.sock" "term-a") 'prompt)))
+      (limen-herd-tests--observe "term-a" "working")
       (should (gethash key limen-herd--timers))
       (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "again"))
       (should-not (gethash key limen-herd--timers))
@@ -246,7 +245,7 @@ and `fetches' how often herdr was asked for the live agents."
     (limen-herd--seed)
     (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "task"))
     (limen-herd-tests--event "Stop" "a")
-    (limen-herd-tests--observe "%c" "idle")
+    (limen-herd-tests--observe "term-c" "idle")
     (should (equal (limen-herd-tests--held "c") '("[herd limen] a finished: \"task\".")))
     (should (equal (car (last (limen-herd-tests--held "b")))
                    "[herd limen] c finished a turn."))
@@ -254,8 +253,8 @@ and `fetches' how often herdr was asked for the live agents."
                    "[herd limen] a finished: \"task\"."))
     (should (= (length (limen-herd-tests--held "b")) 4))
     (limen-herd--on-sent (nth 2 members) "[herd limen] roster")
-    (limen-herd-tests--observe "%c" "working")
-    (limen-herd-tests--observe "%c" "idle")
+    (limen-herd-tests--observe "term-c" "working")
+    (limen-herd-tests--observe "term-c" "idle")
     (should (= (length (limen-herd-tests--held "b")) 4))))
 
 (ert-deftest limen-herd-a-hook-answers-before-herdr-is-reached ()
@@ -295,7 +294,7 @@ and `fetches' how often herdr was asked for the live agents."
       (limen-herd--enqueue #'limen-herd--sync-awareness)
       (limen-herd-tests--drain)
       (should (equal (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "go"))
-                     (concat "[workspace] Agents here:\n  %b b\n"
+                     (concat "[workspace] Agents here:\n  term-b b\n"
                              "Other workspaces: ws-w2 (1 agent).\n"
                              limen-herd-workspace-protocol)))
       (should (equal (limen-herd-tests--event "UserPromptSubmit" "z" '(prompt . "go"))
@@ -308,9 +307,9 @@ and `fetches' how often herdr was asked for the live agents."
       (limen-herd-tests--event "SessionStart" "c" '(source . "resume"))
       (should-not prompts)
       (should (equal (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "go"))
-                     "[workspace] c (claude, %c) arrived."))
+                     "[workspace] c (claude, term-c) arrived."))
       (should (equal (limen-herd-tests--event "UserPromptSubmit" "c" '(prompt . "go"))
-                     (concat "[workspace] Agents here:\n  %a a\n  %b b\n"
+                     (concat "[workspace] Agents here:\n  term-a a\n  term-b b\n"
                              "Other workspaces: ws-w2 (1 agent).\n"
                              limen-herd-workspace-protocol)))
       (should-not (limen-herd-tests--event "UserPromptSubmit" "z" '(prompt . "go")))
@@ -325,7 +324,7 @@ and `fetches' how often herdr was asked for the live agents."
       (limen-herd--enqueue #'limen-herd--sync-awareness)
       (limen-herd-tests--drain)
       (should (equal (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "go"))
-                     (concat "[workspace] Agents here:\n  %b b\n"
+                     (concat "[workspace] Agents here:\n  term-b b\n"
                              "Other workspaces: ws-w2 (1 agent).\n"
                              limen-herd-workspace-protocol)))
       (should (equal (limen-herd-tests--event "UserPromptSubmit" "z" '(prompt . "go"))
@@ -376,10 +375,10 @@ and `fetches' how often herdr was asked for the live agents."
     (let ((limen-herd-workspace-awareness t))
       (limen-herd--start)
       (limen-herd-tests--drain)
-      (limen-herd-tests--observe "%a" "working")
-      (limen-herd-tests--observe "%b" "idle")
+      (limen-herd-tests--observe "term-a" "working")
+      (limen-herd-tests--observe "term-b" "idle")
       (should (equal (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "go"))
-                     (concat "[workspace] Agents here:\n  %b b\n"
+                     (concat "[workspace] Agents here:\n  term-b b\n"
                              limen-herd-workspace-protocol)))
       (should-not (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "go"))))))
 
@@ -422,29 +421,29 @@ and `fetches' how often herdr was asked for the live agents."
     (should (= fetches 1))
     (limen-herd--on-herdr-event
      "/tmp/alpha.sock" "status"
-     '((pane_id . "%b") (name . "b") (agent . "claude") (agent_status . "working")
+     '((terminal_id . "term-b") (name . "b") (agent . "claude") (agent_status . "working")
        (tokens (herd . "limen") (notify . "prompt"))))
     (should (equal (alist-get 'agent_status
                               (limen-herd--known-agent
-                               (limen-herd--pane-key "/tmp/alpha.sock" "%b")))
+                               (limen-herd--pane-key "/tmp/alpha.sock" "term-b")))
                    "working"))
     (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "two"))
     (should (= fetches 1))
     (setq members (list (car members)))
-    (limen-herd--on-herdr-event "/tmp/alpha.sock" "removed" '((pane_id . "%b")))
-    (should-not (limen-herd--known-agent (limen-herd--pane-key "/tmp/alpha.sock" "%b")))
+    (limen-herd--on-herdr-event "/tmp/alpha.sock" "removed" '((terminal_id . "term-b")))
+    (should-not (limen-herd--known-agent (limen-herd--pane-key "/tmp/alpha.sock" "term-b")))
     (should (= fetches 1))
     (setq members (append members
                           (list (limen-herd-tests--entry "c" :herd "limen" :notify "prompt"))))
     (limen-herd--on-herdr-event
      "/tmp/alpha.sock" "created"
-     '((pane_id . "%c") (name . "c") (agent . "claude") (agent_status . "idle")))
+     '((terminal_id . "term-c") (name . "c") (agent . "claude") (agent_status . "idle")))
     (limen-herd-tests--event "UserPromptSubmit" "a" '(prompt . "three"))
     (should (= fetches 2))
     (should (equal (limen-herd-tests--held "c") '("[herd limen] a started: \"three\".")))
     (limen-herd--on-herdr-event
      "/tmp/alpha.sock" "labels"
-     '((pane_id . "%c") (name . "c") (agent . "claude") (agent_status . "idle")
+     '((terminal_id . "term-c") (name . "c") (agent . "claude") (agent_status . "idle")
        (tokens (herd . "limen") (notify . "finished"))))
     (should-not limen-herd--snapshot)))
 

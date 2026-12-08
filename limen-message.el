@@ -571,7 +571,7 @@ moment a pick changes it."
               ((fboundp 'herdr--entry-for-target))
               (target (limen-message--state-target state))
               (entry (herdr--entry-for-target target))
-              (pane (alist-get 'pane_id entry))
+              (pane (alist-get 'terminal_id entry))
               (usage (limen-message--usage state))
               (model (alist-get 'model usage)))
     (limen-model-report (car target) pane model (alist-get 'effort usage))))

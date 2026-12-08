@@ -1299,7 +1299,7 @@ blocks answers with its last: the ones before it lead up to a tool."
       (cl-letf (((symbol-function 'limen-message--elsewhere) #'ignore)
                 ((symbol-function 'herdr--entry-for-target)
                  (lambda (_target)
-                   '((pane_id . "%1")
+                   '((terminal_id . "%1")
                      (tokens . ((model . "claude-opus-5-5/high")
                                 (context . "236k/200k")))))))
         (let ((status (substring-no-properties
@@ -1512,7 +1512,7 @@ where Codex ended up in PLACE."
                 ((symbol-function 'herdr-agent-prompt)
                  (lambda (_target text) (push text sent)))
                 ((symbol-function 'herdr--entry-for-target)
-                 (lambda (_target) '((pane_id . "%4"))))
+                 (lambda (_target) '((terminal_id . "%4"))))
                 ((symbol-function 'limen-model-report)
                  (lambda (server pane model effort)
                    (setq reported (list server pane model effort)))))

@@ -673,7 +673,7 @@ harness session id Herdr reports for the agent."
         (session (alist-get 'session_id payload)))
     (or (when (and (stringp pane) (not (string-empty-p pane)))
           (seq-find (lambda (agent)
-                      (and (equal (alist-get 'pane_id agent) pane)
+                      (and (equal (alist-get 'terminal_id agent) pane)
                            (equal (limen-server-key
                                    (alist-get 'server_key agent))
                                   server)))

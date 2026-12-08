@@ -418,9 +418,9 @@
 
 (ert-deftest limen-hooks-agent-for-matches-pane-then-session ()
   (let* ((socket (make-temp-file "limen-hooks-socket"))
-         (agents `(((pane_id . "%1") (server_key . ,socket)
+         (agents `(((terminal_id . "%1") (server_key . ,socket)
                     (agent_session . ((value . "s1"))))
-                   ((pane_id . "%2") (server_key . ,socket)
+                   ((terminal_id . "%2") (server_key . ,socket)
                     (agent_session . ((value . "s2")))))))
     (unwind-protect
         (progn

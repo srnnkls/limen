@@ -71,7 +71,7 @@ The lookup can walk a harness's whole session store, so its answer is
 kept for as long as the pane runs the same session."
   (let* ((session (alist-get 'value (alist-get 'agent_session entry)))
          (key (list (limen-server-key (alist-get 'server_key entry))
-                    (alist-get 'pane_id entry) session))
+                    (alist-get 'terminal_id entry) session))
          (found (gethash key limen-activity--transcripts 'unknown)))
     (if (not (eq found 'unknown))
         found
@@ -97,7 +97,7 @@ kept for as long as the pane runs the same session."
   "Return when agent ENTRY last worked, or nil when nothing says.
 That is the later of its last hook and its transcript's last record."
   (let* ((heard (gethash (limen-activity--key (alist-get 'server_key entry)
-                                              (alist-get 'pane_id entry))
+                                              (alist-get 'terminal_id entry))
                          limen-activity--heard))
          (file (or (cdr heard) (limen-activity--transcript entry)))
          (written (and file (limen-activity--written file))))

@@ -263,7 +263,7 @@ remembered."
 An agent Herdr names no session for is looked up by the directory it
 runs in, which is all a harness without a Herdr integration leaves."
   (when-let* ((provider (intern (or (alist-get 'agent entry) "")))
-              (pane (alist-get 'pane_id entry))
+              (pane (alist-get 'terminal_id entry))
               (file (limen-transcript-file
                      provider
                      (alist-get 'value (alist-get 'agent_session entry))
