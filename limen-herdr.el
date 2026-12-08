@@ -34,7 +34,6 @@
 (declare-function herdr-agent-derive-name "ext:herdr-agent" (entry))
 (declare-function herdr-agent--repository "ext:herdr-agent" (directory))
 (declare-function herdr-entry-label "ext:herdr" (entry))
-(declare-function herdr-api-agent-list "ext:herdr-api" ())
 (declare-function herdr--entry-server "ext:herdr" (entry))
 (declare-function herdr-agent-rename "ext:herdr-agent" (target title))
 (declare-function herdr-agent-branch-of "ext:herdr-agent" (entry))
@@ -730,24 +729,22 @@ the rendered context is typed into the agent's pane."
       t)))
 
 (declare-function herdr-agents "ext:herdr" ())
-(declare-function herdr-all-sessions "ext:herdr" ())
 (declare-function herdr-socket-file "ext:herdr-core" ())
-(defvar herdr-session)
 (defvar herdr-socket-path)
 
 (defun limen-herdr-agents ()
-  "Return every agent Herdr knows, each behind the socket of its session.
-Herdr answers for one session at a time and Emacs may watch several, so
-an agent is worth nothing without the server it was read from."
-  (mapcan
-   (lambda (session)
-     (let* ((herdr-session session)
-            (herdr-socket-path nil)
-            (server (ignore-errors (herdr-socket-file))))
-       (when server
-         (mapcar (lambda (entry) (cons server entry))
-                 (condition-case nil (herdr-agents) (error nil))))))
-   (condition-case nil (herdr-all-sessions) (error nil))))
+  "Return every agent the hc core runs, each behind the core's socket.
+An agent is worth nothing without the server it was read from, which a
+report to its terminal goes back to."
+  (when-let* ((server (ignore-errors (herdr-socket-file))))
+    (mapcar (lambda (entry) (cons server entry))
+            (condition-case nil (herdr-agents) (error nil)))))
+
+(defun limen-herdr--server-agents (server)
+  "Return the agents the hc core on socket SERVER runs, or nil."
+  (ignore-errors
+    (let ((herdr-socket-path server))
+      (herdr-agents))))
 
 (declare-function herdr-server-key "ext:herdr-core" ())
 
@@ -905,7 +902,7 @@ conses of the role and its text.  COUNT turns are read, by default
     (cdr (limen-herdr--side "user" (list text)))))
 
 (defun limen-herdr--other-agents (entry)
-  "Return the agents running beside ENTRY in its herdr session, as shown.
+  "Return the agents running beside ENTRY on its hc core, as shown.
 Each goes by its name's title, or the title its terminal shows."
   (let ((server (herdr--entry-server entry)))
     (delete-dups
@@ -914,9 +911,7 @@ Each goes by its name's title, or the title its terminal shows."
                      (unless (equal (alist-get 'pane_id agent) (alist-get 'pane_id entry))
                        (when-let* ((label (herdr-entry-label agent)))
                          (truncate-string-to-width label 60 nil nil "…"))))
-                   (ignore-errors
-                     (let ((herdr-socket-path server))
-                       (alist-get 'agents (herdr-api-agent-list)))))))))
+                   (limen-herdr--server-agents server))))))
 
 (defun limen-herdr--tagged (tag text)
   "Return TEXT fenced in TAG, or nil where there is none."
@@ -1109,11 +1104,9 @@ A branch still under its parent's label goes by one."
       (limen-herdr--generic-label-p (herdr-entry-label entry) (alist-get 'agent entry))))
 
 (defun limen-herdr--agent-at (server pane)
-  "Return the entry of the agent in PANE on SERVER, or nil."
+  "Return the entry of the agent in terminal PANE on SERVER, or nil."
   (when-let* ((agent (seq-find (lambda (agent) (equal (alist-get 'pane_id agent) pane))
-                               (ignore-errors
-                                 (let ((herdr-socket-path server))
-                                   (alist-get 'agents (herdr-api-agent-list)))))))
+                               (limen-herdr--server-agents server))))
     (cons (cons 'server_key server) agent)))
 
 (defun limen-herdr--auto-rename (server pane title)
