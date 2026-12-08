@@ -100,7 +100,7 @@ answer notices.  Keep `herdr-herd-notice-prefix' among them."
 
 (defcustom limen-herd-fallback-delay 5
   "Seconds a herdr state change waits for a hook to report the same turn.
-A hook event of the same kind for the same pane within that time after
+A hook event of the same kind for the same terminal within that time after
 the change, or shortly before it, makes the notice instead; none makes
 the state change itself the notice, with no prompt text to repeat.  Zero
 makes the state change the notice at once unless a hook came first."
@@ -109,9 +109,9 @@ makes the state change the notice at once unless a hook came first."
 
 (defcustom limen-herd-agents-max-age 30
   "Seconds the live agents herdr reported serve notices without asking again.
-Herdr's pane events keep them current meanwhile: a status change is
-applied to them, while an agent arriving or a pane label changing has
-the next notice ask herdr afresh."
+The hc core's terminal events keep them current meanwhile: a status
+change is applied to them, while an agent arriving or a terminal's name
+or labels changing has the next notice ask herdr afresh."
   :type 'number
   :group 'limen-herd)
 

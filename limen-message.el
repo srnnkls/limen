@@ -31,7 +31,7 @@
 
 (defface limen-message-pane-id
   '((t :inherit shadow))
-  "Face of the herdr pane id behind the agent's name."
+  "Face of the hc terminal id behind the agent's name."
   :group 'limen-message)
 
 (defgroup limen-message nil
@@ -467,7 +467,7 @@ so drawn nowhere."
                window)))))))
 
 (defun limen-message--agent-line (target)
-  "Return agent TARGET's state glyph, name and pane, as `herdr-status' draws them.
+  "Return agent TARGET's state glyph, name and terminal, as `herdr-status' does.
 The glyph stands in the margin the rule takes below, so the name starts
 in the column the recap does; without the dashboard the name stands
 alone, uncoloured."
@@ -476,8 +476,8 @@ alone, uncoloured."
           (when-let* (((require 'herdr-status nil t))
                       (entry (herdr--entry-for-target target)))
             (concat (herdr-status-state-mark entry) (herdr-status-label entry)
-                    (when-let* ((pane (alist-get 'pane_id entry)))
-                      (concat "  " (propertize pane 'face 'limen-message-pane-id))))))
+                    (when-let* ((terminal (alist-get 'terminal_id entry)))
+                      (concat "  " (propertize terminal 'face 'limen-message-pane-id))))))
         (concat margin (format "%s" (cdr target))))))
 
 (defun limen-message--agent-pane (target)

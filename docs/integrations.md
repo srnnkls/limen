@@ -38,9 +38,9 @@ can do is recorded once, in `limen-provider.el`, and the other modules read it f
 
 ### Claude Code
 
-Claude Code has no Limen transport of its own. A launched pane carries `LIMEN_SESSION`, the
+Claude Code has no Limen transport of its own. A launched terminal carries `LIMEN_SESSION`, the
 prompt hooks deliver context, and the CLI answers requests. Limen writes nothing under
-`~/.claude` beyond its hook entries in `settings.json`, and a running pane stays connected across
+`~/.claude` beyond its hook entries in `settings.json`, and a running terminal stays connected across
 an Emacs restart, since there is no connection to lose. An adopted Claude Code agent is
 integrated as fully as a launched one.
 
@@ -62,7 +62,7 @@ route can only be handed to a process at launch.
 
 Both harnesses take extensions instead of hook commands. Each harness's settings name the
 installed release, whose `package.json` declares the two in `extensions/`, so the harness loads
-them in any pane, launched or adopted.
+them in any terminal, launched or adopted.
 
 `extensions/limen-hooks` translates the harness's events into Limen's
 [hook payload](hook-payload.md) and runs `limen hook pi` or `limen hook omp`:
@@ -78,7 +78,7 @@ them in any pane, launched or adopted.
 | `session_shutdown` | `SessionEnd` |
 
 `extensions/limen-mcp` does nothing unless `LIMEN_MCP_URL`, `LIMEN_MCP_TOKEN` and
-`LIMEN_MCP_SESSION` are set, which `limen-herdr-mcp` arranges for a launched pane. It then mirrors
+`LIMEN_MCP_SESSION` are set, which `limen-herdr-mcp` arranges for a launched terminal. It then mirrors
 the route's MCP tools, the diff tools, as `limen_diff_open`, `limen_diff_close` and
 `limen_diff_close-all`, refreshes them when the registry changes, and handles deferred results over
 SSE. Shutdown withdraws the extension's tools. The selection reaches Pi and Oh My Pi through the
@@ -101,8 +101,8 @@ agent's terminal where it is. Herdr calls the adapter through an agent's life:
 ```
 
 `:prepare` opens a Limen session rooted at the agent's project and bound to its Herdr server and
-pane, registers an MCP route for harnesses that take one when `limen-herdr-mcp` is set, and
-returns the pane environment.
+terminal, registers an MCP route for harnesses that take one when `limen-herdr-mcp` is set, and
+returns the terminal environment.
 `:arguments` rewrites the complete start, continue or resume command line, which is where Codex
 gets its MCP flags. `:adopted` opens a session without a route for a harness with hooks, and
 records a CLI-only state for one without. `:status` answers `limen-herdr-status`. `:detach`
@@ -136,7 +136,7 @@ within `limen-herdr-name-timeout` seconds, Herdr's derived name stands.
 | `config-directory` | function returning the harness's configuration directory |
 | `hook-settings` | function returning the settings file Limen writes hooks into, or nil |
 | `hook-transport` | `settings`, `extension`, or nil for a harness without hooks |
-| `route` | `mcp` when a launched pane gets an MCP route |
+| `route` | `mcp` when a launched terminal gets an MCP route |
 | `arguments` | function of the endpoint, or nil, and the launch arguments, returning the complete arguments |
 | `question-tools` | tool names that ask the user a question |
 | `transcript-questions-p` | non-nil when those questions must be read from the transcript |

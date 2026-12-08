@@ -61,12 +61,12 @@ nothing on its own."
   :group 'limen-hooks)
 
 (defcustom limen-hooks-answer-unattached nil
-  "Whether a prompt from a pane Emacs holds no session for still gets context.
-A hook names the pane it ran in, and the context goes to the session
-launched or adopted for that pane.  A pane Emacs never took up - a
-harness running under Herdr on its own - gets nothing, unless this is
-set, in which case its context is that of the project its working
-directory lies in."
+  "Whether a prompt from a terminal Emacs holds no session for gets context.
+A hook names the hc terminal it ran in, and the context goes to the
+session launched or adopted for that terminal.  A terminal Emacs never
+took up - a harness running under hc on its own - gets nothing, unless
+this is set, in which case its context is that of the project its
+working directory lies in."
   :type 'boolean
   :group 'limen-hooks)
 
@@ -210,12 +210,13 @@ Claude shares 1.5 s among every SessionEnd hook and Codex clamps them to 3 s.")
 A feature joins through `limen-hooks-subscribe' rather than directly,
 so the events it reads are installed along with it.  Each receives the
 provider name, the decoded payload extended with the `server' socket
-and the `pane', the hc terminal id the hook ran in, the resolved Limen session or nil, and the request
-context.  The payload's `context' is non-nil when the answer carries
-context: on a `UserPromptSubmit' event, or mid-turn on one of the
-provider's `turn-context-events', for an agent the hook answers.  A
-string a function returns then joins that context; otherwise it is
-dropped, so a function hands over text only when `context' says so.")
+and the `pane', the hc terminal id the hook ran in, the resolved Limen
+session or nil, and the request context.  The payload's `context' is
+non-nil when the answer carries context: on a `UserPromptSubmit' event,
+or mid-turn on one of the provider's `turn-context-events', for an agent
+the hook answers.  A string a function returns then joins that context;
+otherwise it is dropped, so a function hands over text only when
+`context' says so.")
 
 (defvar limen-hooks--drafts (make-hash-table :test #'eq)
   "Rendered text and context of the latest Herdr context per session.")

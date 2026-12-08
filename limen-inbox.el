@@ -42,8 +42,8 @@
 
 (defcustom limen-inbox-attached-only t
   "Whether only agents Emacs holds a session for reach the inbox.
-A question is answered from Emacs, so one asked by a pane Emacs never
-took up cannot be: its agent waits at its own terminal, which Herdr
+A question is answered from Emacs, so one asked in an hc terminal Emacs
+never took up cannot be: its agent waits at its own terminal, which hc
 reports as blocked either way.  Nil lists those questions too, for
 seeing a question Emacs cannot answer over missing it."
   :type 'boolean
@@ -56,7 +56,7 @@ Herdr detects the question UI on screen a moment after the turn ends."
   :group 'limen-hooks)
 
 (defcustom limen-inbox-answer nil
-  "Whether inbox options are selectable lines that answer into the agent's pane.
+  "Whether inbox options are lines that answer into the agent's terminal.
 When nil the options render as one read-only line.  When non-nil each
 option is its own line.  Selection stays local until
 `limen-inbox-commit-at-point' commits and advances the question.
@@ -361,7 +361,7 @@ agent asked are left for the dashboard that lists their agent."
   (car (split-string qid "#")))
 
 (defcustom limen-inbox-key-delay 0.05
-  "Seconds to wait between keys sent to an agent pane.
+  "Seconds to wait between keys sent to an agent's terminal.
 A burst sent at once drops keys, so each is sent on its own with this
 pause in between."
   :type 'number
@@ -374,7 +374,7 @@ Return non-nil on success.  Mark ID out of sync only if sending fails."
    ((not (fboundp 'herdr-agent-send-keys))
     (message "herdr-agent is not available") nil)
    ((not target)
-    (message "This question has no live agent pane") nil)
+    (message "This question has no live agent terminal") nil)
    (t (condition-case err
           (progn
             (dolist (key keys)
@@ -813,7 +813,7 @@ when every question has its current answer committed."
   (let* ((value (or (limen-inbox--value 'limen-inbox-question)
                     (user-error "No inbox question at point")))
          (target (plist-get value :target)))
-    (unless target (user-error "This question has no live agent pane"))
+    (unless target (user-error "This question has no live agent terminal"))
     (unless (fboundp 'herdr-agent-switch)
       (user-error "Herdr-agent is not available"))
     (herdr-agent-switch target)))
@@ -1019,7 +1019,7 @@ other case renders the question read-only."
 			'font-lock-face 'herdr-status-label)
 	    (cond ((eq (gethash (limen-inbox--entry-id qid) limen-inbox--tabs)
 		       'unknown)
-		   (propertize "  pane out of sync" 'font-lock-face 'warning))
+		   (propertize "  terminal out of sync" 'font-lock-face 'warning))
 		  ((limen-inbox--committed-p qid)
 		   (propertize "  ✓ sent" 'font-lock-face 'success))
 		  ((not (eq (gethash qid limen-inbox--sent 'missing) 'missing))

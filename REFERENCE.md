@@ -129,7 +129,7 @@ scholia; when that fails, the operations stay disabled until `limen-scholia` is 
 | `limen-herdr-context-fields-functions` | the context alist and the session root | a list of `"key: value"` header lines, or nil |
 | `limen-herdr-buffer-label-functions` | a buffer visiting no file | the name rendered context gives it, or nil for its buffer name |
 | `limen-herdr-context-hook` | the session, the context, the root and the rendered text, after a Herdr send renders it | ignored |
-| `limen-herdr-push-functions` | the session, the context and the root, before a push is typed into the pane | non-nil when it delivered the push |
+| `limen-herdr-push-functions` | the session, the context and the root, before a push is typed into the terminal | non-nil when it delivered the push |
 
 Lisp interface: `limen-herdr-status`, `limen-herdr-session-for`, `limen-herdr-agent-session`,
 `limen-herdr-attached-p`, `limen-herdr-agents`, `limen-herdr-detach`.
@@ -177,7 +177,7 @@ endpoint when there is one.
 | `limen-hooks-command` | string or nil | `nil` | command the installed hooks run, without `hook PROVIDER`; nil finds `limen` on `exec-path`, then the package's `bin/limen` |
 | `limen-hooks-recent-limit` | integer ≥ 0 | `5` | trail entries on the `trace:` line |
 | `limen-hooks-context-repeat` | natural number | `5` | shortened prompts before the whole block is repeated; 0 never repeats on its own |
-| `limen-hooks-answer-unattached` | boolean | `nil` | answer a pane Emacs holds no session for, with the session of its working directory's project |
+| `limen-hooks-answer-unattached` | boolean | `nil` | answer a terminal Emacs holds no session for, with the session of its working directory's project |
 | `limen-hooks-selection-limit` | integer ≥ 0 | `2000` | characters of selected text a prompt carries |
 | `limen-hooks-review-edits` | boolean | `nil` | open the diff of a project file an agent edited |
 | `limen-hooks-review-attached-only` | boolean | `t` | review only agents whose terminal Emacs shows |
@@ -222,11 +222,11 @@ and `limen-inbox-option-section-map`, whose parent is the question map.
 | --- | --- | --- | --- |
 | `limen-inbox-attached-only` | boolean | `t` | list only questions of agents Emacs holds a session for |
 | `limen-inbox-settle-seconds` | number | `10` | seconds a question read from a transcript stays before its agent must be blocked |
-| `limen-inbox-answer` | boolean | `nil` | render options as lines that answer into the agent's pane |
+| `limen-inbox-answer` | boolean | `nil` | render options as lines that answer into the agent's terminal |
 | `limen-inbox-answer-submit-eagerly` | boolean | `nil` | offer to submit once every question has a committed answer |
 | `limen-inbox-inline-notes` | boolean | `nil` | edit notes in a cera field instead of the minibuffer |
 | `limen-inbox-note-glyph` | list of strings | a Nerd Font note, then `"✎"` | mark of the note field; the first the display can draw wins |
-| `limen-inbox-key-delay` | number | `0.05` | seconds between keys sent to an agent pane |
+| `limen-inbox-key-delay` | number | `0.05` | seconds between keys sent to an agent terminal |
 
 | Face | Default | Used for |
 | --- | --- | --- |
@@ -259,7 +259,7 @@ and `limen-inbox-option-section-map`, whose parent is the question map.
 | `limen-herd-quiet-prefixes` | list of strings | `("[herd " "/herd ")` | prompt openings whose turn ends without a `finished` notice |
 | `limen-herd-label-prefix` | string | `"notify:"` | opening of the pane-label word listing subscriptions |
 | `limen-herd-fallback-delay` | number | `5` | seconds a Herdr state change waits for a hook to report the same turn |
-| `limen-herd-agents-max-age` | number | `30` | seconds the live agents Herdr last reported serve notices before it is asked again; pane events keep them current meanwhile |
+| `limen-herd-agents-max-age` | number | `30` | seconds the live agents Herdr last reported serve notices before it is asked again; terminal events keep them current meanwhile |
 | `limen-herd-workspace-awareness` | boolean | `nil` | make every workspace's agents aware of each other; a workspace toggled on its project dashboard keeps its own setting |
 | `limen-herd-workspace-prefix` | string | `"[workspace] "` | opening of what an aware workspace tells its agents |
 | `limen-herd-workspace-protocol` | string | how to reach a peer | the line after the roster an agent is told |
@@ -575,10 +575,10 @@ is non-nil.
 | --- | --- | --- |
 | `EMACSCLIENT` | `bin/limen` | client binary; default `emacsclient` |
 | `LIMEN_HOOK_TIMEOUT` | `limen hook` | seconds to wait for Emacs; default 3 |
-| `LIMEN_SESSION` | `limen hook` | the Limen session of a launched pane; set by `limen-herdr-mode` |
+| `LIMEN_SESSION` | `limen hook` | the Limen session of a launched terminal; set by `limen-herdr-mode` |
 | `LIMEN_PROVIDER` | the hooks extension | the harness name; set by `limen-herdr-mode` |
 | `LIMEN_COMMAND` | the hooks extension | the command the hooks extension runs; default `limen` |
-| `LIMEN_MCP_URL`, `LIMEN_MCP_TOKEN`, `LIMEN_MCP_SESSION` | Pi, Oh My Pi, Codex | the pane's MCP route; set by `limen-herdr-mode` under `limen-herdr-mcp` |
+| `LIMEN_MCP_URL`, `LIMEN_MCP_TOKEN`, `LIMEN_MCP_SESSION` | Pi, Oh My Pi, Codex | the terminal's MCP route; set by `limen-herdr-mode` under `limen-herdr-mcp` |
 | `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET` | `limen hook` | the hc terminal the hook ran in (`tN`) and its core's socket |
 | `CLAUDE_CONFIG_DIR` | Emacs | Claude Code's configuration directory; default `~/.claude` |
 | `CODEX_HOME` | Emacs | Codex's directory; default `~/.codex` |

@@ -362,7 +362,7 @@ server already.
 ```
 
 When Herdr starts an agent, Limen opens a session rooted at the agent's project and bound to its
-pane, and puts `LIMEN_SESSION` and `LIMEN_PROVIDER` into the pane's environment. With
+terminal, and puts `LIMEN_SESSION` and `LIMEN_PROVIDER` into the terminal's environment. With
 `limen-herdr-mcp` set, Codex, Pi and Oh My Pi also get an MCP route for the diff operations:
 Codex through `-c mcp_servers.limen...` arguments, Pi and Oh My Pi through `LIMEN_MCP_URL`,
 `LIMEN_MCP_TOKEN` and `LIMEN_MCP_SESSION`. Nothing in your global harness configuration changes.
@@ -490,7 +490,7 @@ line saying so. One whose block differs only in some header lines carries those 
 the ones gone, and names the ones that stand. After `limen-hooks-context-repeat` shortened prompts the whole block goes
 again, and a context you sent always goes whole.
 
-The hook finds its session by `LIMEN_SESSION`, then by the Herdr server and pane it ran in. A pane
+The hook finds its session by `LIMEN_SESSION`, then by the hc core and terminal it ran in. A terminal
 Emacs never adopted gets nothing, unless `limen-hooks-answer-unattached` is set: then the open
 session rooted at the hook's working directory answers for it.
 
@@ -525,7 +525,7 @@ reviewed.
 ```
 
 Claude Code's `AskUserQuestion` enters through `PreToolUse` and leaves through the matching
-`PostToolUse`, the agent's next prompt, the end of its turn or session, or the agent's pane
+`PostToolUse`, the agent's next prompt, the end of its turn or session, or the agent's terminal
 closing. Codex asks through `request_user_input_async`, which fires no tool hook, so the inbox reads
 the question from the transcript when the turn ends; the next prompt clears it, and an entry older
 than `limen-inbox-settle-seconds` goes once Herdr no longer reports the agent as blocked.
@@ -575,7 +575,7 @@ hooks reach Emacs reports the same turns with more detail: a `prompt` notice rep
 `limen-herd-excerpt-length` characters of the answer. A state change waits
 `limen-herd-fallback-delay` seconds for such a hook before it becomes the notice itself.
 
-Notices are never typed into a pane. They wait and reach the member with its next prompt or tool
+Notices are never typed into a terminal. They wait and reach the member with its next prompt or tool
 call, as hook context the user does not see. Notices never answer notices: a turn started by a prompt that opens with one of
 `limen-herd-quiet-prefixes` ends without a `finished` notice.
 
@@ -782,11 +782,11 @@ with their package manifest, and each harness's settings name the release
 
 - `limen-hooks` translates the harness's events into Limen's hook events and runs `limen hook`,
   so context, the herd, the dashboard columns and edit review work as they do for Claude Code.
-- `limen-mcp` connects to the MCP route in `LIMEN_MCP_URL`, when `limen-herdr-mcp` gave the pane
+- `limen-mcp` connects to the MCP route in `LIMEN_MCP_URL`, when `limen-herdr-mcp` gave the terminal
   one, and mirrors its diff tools as `limen_diff_open`, `limen_diff_close` and
   `limen_diff_close-all`.
 
-An adopted Pi pane has hooks but no MCP route, since the route exists only for a pane Limen
+An adopted Pi agent has hooks but no MCP route, since the route exists only for a terminal Limen
 launched. [docs/integrations.md](docs/integrations.md#pi-and-oh-my-pi) has the details.
 
 ## Extending Limen

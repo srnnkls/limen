@@ -69,7 +69,7 @@ extensions:
 
 `mise where github:srnnkls/limen` prints the release directory when mise installs elsewhere.
 
-The integrations load only when you ask for them: herdr.el for agent panes,
+The integrations load only when you ask for them: herdr.el for agents in hc terminals,
 [cera](https://github.com/srnnkls/cera) for the message field,
 [scholia](https://github.com/srnnkls/scholia) for annotations, memex.el for transcripts, and
 Magit for edit review. [Choosing what to load](GUIDE.md#choosing-what-to-load) lists which module
@@ -160,7 +160,7 @@ The `limen` command line:
 | Term | Meaning |
 | --- | --- |
 | *operation* | a named request an agent can make, such as `buffer.read`, served over the CLI, or over MCP for the diff operations |
-| *session* | one agent's connection to Emacs, bound to a project root and, under Herdr, to a pane |
+| *session* | one agent's connection to Emacs, bound to a project root and, under hc, to a terminal |
 | *project confinement* | every path an operation reads or writes must lie inside the session's project |
 | *focus* | the buffer, point and selection of the selected window, or of the window used before an agent's terminal |
 | *trail* | the buffers you visited last, with the lines you settled on |

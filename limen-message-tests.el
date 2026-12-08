@@ -776,7 +776,7 @@ session it was found in before."
     (cl-letf (((symbol-function 'require) (lambda (&rest _) t))
               ((symbol-function 'cera-pane) #'list)
               ((symbol-function 'herdr--entry-for-target)
-               (lambda (target) `((label . ,(cdr target)) (pane_id . "w1:p2"))))
+               (lambda (target) `((label . ,(cdr target)) (terminal_id . "t2"))))
               ((symbol-function 'herdr-status-state-mark)
                (lambda (_entry)
                  (propertize "● " 'face 'herdr-status-state-working)))
@@ -788,14 +788,14 @@ session it was found in before."
              (blocks (plist-get pane :text)))
         (should (eq (plist-get pane :id) 'limen-agent))
         (should (equal (mapcar #'cdr blocks) '(1 0)))
-        (should (equal (limen-message-tests--text blocks) "\n● pane-1  w1:p2"))
+        (should (equal (limen-message-tests--text blocks) "\n● pane-1  t2"))
         (let ((name (car (nth 1 blocks))))
           (should (eq (get-text-property 0 'face name) 'herdr-status-state-working))
           (should (memq 'herdr-status-label-foreground
                         (ensure-list (get-text-property
                                       (string-match "pane-1" name)
                                       'face name))))
-          (should (eq (get-text-property (string-match "w1:p2" name) 'face name)
+          (should (eq (get-text-property (string-match "t2" name) 'face name)
                       'limen-message-pane-id)))))))
 
 (ert-deftest limen-message-recap-pane-shows-one-normalized-line ()
