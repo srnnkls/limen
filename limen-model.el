@@ -24,8 +24,7 @@
 (require 'limen-transcript)
 (require 'limen-herdr)
 
-(declare-function herdr-api-pane-report-metadata "ext:herdr-api"
-                  (pane-id source &rest arguments))
+(declare-function herdr-api-terminal-label "ext:herdr-api" (labels terminal))
 
 (defvar herdr-socket-path)
 (defvar herdr-usage-model-token)
@@ -33,12 +32,12 @@
 (declare-function herdr-status-request-refresh "ext:herdr-status" ())
 
 (defgroup limen-model nil
-  "Report the model an agent answers with to its Herdr pane."
+  "Report the model an agent answers with to its hc terminal."
   :group 'limen
   :prefix "limen-model-")
 
 (defcustom limen-model-token nil
-  "Metadata token the model is reported under.
+  "Terminal label the model is reported under.
 Nil takes the name from Herdr, which reads it,
 `herdr-usage-model-token', so the two cannot drift apart; a string
 names the token outright, for a reader of Limen's own."
@@ -46,17 +45,10 @@ names the token outright, for a reader of Limen's own."
   :group 'limen-model)
 
 (defun limen-model-token ()
-  "Return the metadata token the model is reported under."
+  "Return the terminal label the model is reported under."
   (or limen-model-token
       (bound-and-true-p herdr-usage-model-token)
       "model"))
-
-(defcustom limen-model-source "limen"
-  "Metadata source the report is made under.
-Herdr keeps one set of tokens per source, so a source of its own leaves
-whatever else reports about the pane alone."
-  :type 'string
-  :group 'limen-model)
 
 (defcustom limen-model-prefer 'display-name
   "Which spelling of the model is reported.
@@ -113,9 +105,10 @@ Keyed by `limen-herdr-pane-key', each an alist as `herdr-usage-functions'
 answer one.")
 
 (defun limen-model-report (server pane model &optional effort)
-  "Report MODEL, answered at EFFORT, as PANE's model on the Herdr SERVER.
-Herdr asks Limen for it from then on, and the pane carries it as a
-metadata token for a reader outside Emacs.  Returns the label reported
+  "Report MODEL, answered at EFFORT, as terminal PANE's model on SERVER.
+SERVER is the hc core socket and PANE the terminal id.  Herdr asks Limen
+for it from then on, and the terminal carries it as a label for a reader
+outside Emacs.  Returns the label reported
 on success, and has a live dashboard redraw it.  A server that cannot be
 reached is not worth interrupting a hook over, so the report is dropped
 instead."
@@ -127,9 +120,8 @@ instead."
           (puthash (limen-herdr-pane-key server pane)
                    (cons (cons 'model model) (and effort (list (cons 'effort effort))))
                    limen-model--panes)
-          (herdr-api-pane-report-metadata
-           pane limen-model-source
-           :tokens (list (cons (intern (limen-model-token)) label)))
+          (herdr-api-terminal-label
+           (list (cons (intern (limen-model-token)) label)) pane)
           (when (fboundp 'herdr-status-request-refresh)
             (herdr-status-request-refresh))
           label)

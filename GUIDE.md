@@ -650,8 +650,8 @@ identifier. The context figure is what the next request re-sends against the mod
 `limen-usage-limits` maps model names to windows, `limen-usage-limit` covers the rest, and a count
 beyond the window read from the model moves it to the next of `limen-usage-windows`. A window the
 harness names, as Claude Code's status line does through linea, stands over all of these; Limen
-remembers it per session, and after Emacs restarts it reads it back from the figure the pane still
-carries.
+remembers it per session, and after Emacs restarts it reads it back from the figure the hc
+terminal still carries.
 
 `limen-activity-mode` fills the updated column with when each agent last worked: the later of its
 last hook and the last record of its transcript. An agent no hook has reached yet is read from the
@@ -663,7 +663,7 @@ transcript its harness keeps, so one started earlier still has a time.
 ```
 
 Both answer `herdr-usage-functions`, so the dashboard and the message field's status line read the
-same figures, and report them as Herdr pane metadata for readers outside Emacs, under whatever
+same figures, and report them as hc terminal labels for readers outside Emacs, under whatever
 `herdr-usage-model-token` and `herdr-usage-context-token` say. Agents that
 started before the mode was on get their figures with `M-x limen-model-backfill` and
 `M-x limen-usage-backfill`.

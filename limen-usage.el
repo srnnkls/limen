@@ -26,9 +26,8 @@
 (require 'limen-transcript)
 (require 'limen-herdr)
 
-(declare-function herdr-api-pane-report-metadata "ext:herdr-api"
-                  (pane-id source &rest arguments))
-(declare-function herdr-api-pane-get "ext:herdr-api" (pane-id))
+(declare-function herdr-api-terminal-label "ext:herdr-api" (labels terminal))
+(declare-function herdr-agent-get "ext:herdr" (target))
 (declare-function herdr-usage-figure "ext:herdr-usage" (context))
 (declare-function herdr-usage-reported "ext:herdr-usage" (entry))
 
@@ -42,7 +41,7 @@
   :prefix "limen-usage-")
 
 (defcustom limen-usage-token nil
-  "Metadata token the context window figure is reported under.
+  "Terminal label the context window figure is reported under.
 Nil takes the name from Herdr, which reads it,
 `herdr-usage-context-token', so the two cannot drift apart; a string
 names the token outright, for a reader of Limen's own."
@@ -50,17 +49,10 @@ names the token outright, for a reader of Limen's own."
   :group 'limen-usage)
 
 (defun limen-usage-token ()
-  "Return the metadata token the context window is reported under."
+  "Return the terminal label the context window is reported under."
   (or limen-usage-token
       (bound-and-true-p herdr-usage-context-token)
       "context"))
-
-(defcustom limen-usage-source "limen"
-  "Metadata source the report is made under.
-Herdr patches the tokens of one source, so this leaves the model Limen
-reports under the same source standing."
-  :type 'string
-  :group 'limen-usage)
 
 (defcustom limen-usage-limit 200000
   "Context window a model no `limen-usage-limits' entry matches is read on."
@@ -140,10 +132,11 @@ ANSWER is what `limen-transcript-answer' read."
                    (limen-usage--limit (alist-get 'model answer) held))))))
 
 (defun limen-usage-report (server pane usage)
-  "Report USAGE as PANE's context window on the Herdr SERVER.
-USAGE is a cons of the tokens held and the window they count against.
-Herdr asks Limen for it from then on, and the pane carries it as a
-metadata token for a reader outside Emacs.  Returns USAGE on success.
+  "Report USAGE as terminal PANE's context window on SERVER.
+SERVER is the hc core socket and PANE the terminal id.  USAGE is a cons
+of the tokens held and the window they count against.  Herdr asks Limen
+for it from then on, and the terminal carries it as a label for a reader
+outside Emacs.  Returns USAGE on success.
 A server that cannot be reached is not worth interrupting a hook over,
 so the report is dropped instead."
   (when (and server pane usage)
@@ -151,10 +144,9 @@ so the report is dropped instead."
         (let ((herdr-socket-path server))
           (require 'herdr-usage)
           (puthash (limen-herdr-pane-key server pane) usage limen-usage--panes)
-          (herdr-api-pane-report-metadata
-           pane limen-usage-source
-           :tokens (list (cons (intern (limen-usage-token))
-                               (herdr-usage-figure usage))))
+          (herdr-api-terminal-label
+           (list (cons (intern (limen-usage-token)) (herdr-usage-figure usage)))
+           pane)
           usage)
       (error nil))))
 
@@ -243,17 +235,18 @@ none; without one, the window the pane last carried for SESSION stands."
         (limen-usage-report server pane latest)))))
 
 (defun limen-usage--pane-window (server pane session)
-  "Return the window SERVER's PANE last carried for SESSION, or nil.
+  "Return the window SERVER's terminal PANE last carried for SESSION, or nil.
 A session's window is heard once, when its status line names it, and
-forgotten with Emacs; the pane keeps the figure Limen reported, so a pane
-still running SESSION has it read back and remembered."
+forgotten with Emacs; the terminal keeps the figure Limen reported, so a
+terminal not known to run another session has it read back and
+remembered."
   (when session
     (condition-case nil
         (let* ((herdr-socket-path server)
                (entry (progn (require 'herdr-usage)
-                             (alist-get 'pane (herdr-api-pane-get pane))))
-               (window (and (equal (alist-get 'value (alist-get 'agent_session entry))
-                                   session)
+                             (herdr-agent-get pane)))
+               (running (alist-get 'value (alist-get 'agent_session entry)))
+               (window (and (member running (list nil session))
                             (cdr (alist-get 'context (herdr-usage-reported entry))))))
           (when window
             (puthash session window limen-usage--session-windows)))

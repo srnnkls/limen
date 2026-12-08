@@ -134,24 +134,20 @@ A SIDECHAIN line is marked as a subagent's."
           (should-not (limen-usage-of-transcript file 'pi)))
       (delete-file file))))
 
-(ert-deftest limen-usage-reports-to-the-pane-the-event-came-from ()
+(ert-deftest limen-usage-labels-the-terminal-the-event-came-from ()
   (skip-unless (require 'herdr-usage nil t))
   (let ((limen-usage-token "context")
-        (limen-usage-source "limen")
         (limen-usage--panes (make-hash-table :test #'equal))
         calls)
-    (cl-letf (((symbol-function 'herdr-api-pane-report-metadata)
-               (lambda (pane source &rest arguments)
-                 (push (list pane source herdr-socket-path
-                             (plist-get arguments :tokens))
-                       calls)))
+    (cl-letf (((symbol-function 'herdr-api-terminal-label)
+               (lambda (labels terminal)
+                 (push (list terminal herdr-socket-path labels) calls)))
               ((symbol-function 'limen-herdr-pane-key) #'cons))
-      (should (equal (limen-usage-report "/tmp/alpha.sock" "%1" '(135600 . 200000))
+      (should (equal (limen-usage-report "/tmp/alpha.sock" "t1" '(135600 . 200000))
                      '(135600 . 200000)))
       (should (equal calls
-                     '(("%1" "limen" "/tmp/alpha.sock"
-                        ((context . "136k/200k"))))))
-      (should (equal (gethash '("/tmp/alpha.sock" . "%1") limen-usage--panes)
+                     '(("t1" "/tmp/alpha.sock" ((context . "136k/200k"))))))
+      (should (equal (gethash '("/tmp/alpha.sock" . "t1") limen-usage--panes)
                      '(135600 . 200000))))))
 
 (ert-deftest limen-usage-answers-herdr-with-what-it-last-counted ()
@@ -213,7 +209,7 @@ A SIDECHAIN line is marked as a subagent's."
     (cl-letf (((symbol-function 'run-at-time)
                (lambda (time repeat function &rest arguments)
                  (push (list time repeat function arguments) scheduled)))
-              ((symbol-function 'herdr-api-pane-report-metadata)
+              ((symbol-function 'herdr-api-terminal-label)
                (lambda (&rest _) (ert-fail "reported from inside the hook"))))
       (should-not (limen-usage--report-event
                    "claude"
@@ -271,18 +267,17 @@ A SIDECHAIN line is marked as a subagent's."
           (should (equal reported '((188000 . 1000000) (188000 . 1000000)))))
       (delete-file file))))
 
-(ert-deftest limen-usage-reads-back-the-window-a-pane-carries-for-its-session ()
+(ert-deftest limen-usage-reads-back-the-window-a-terminal-carries-for-its-session ()
   (skip-unless (require 'herdr-usage nil t))
   (let ((limen-usage--session-windows (make-hash-table :test #'equal))
         (file (limen-usage-tests--transcript
                (list (limen-usage-tests--answer "claude-opus-5-5" 150000))))
-        (pane '((pane_id . "%1")
-                (agent_session . ((kind . "id") (value . "s")))
-                (tokens . ((context . "120k/1M")))))
+        (entry '((pane_id . "%1")
+                 (agent_session . ((kind . "id") (value . "s")))
+                 (tokens . ((context . "120k/1M")))))
         reported)
     (unwind-protect
-        (cl-letf (((symbol-function 'herdr-api-pane-get)
-                   (lambda (_pane) `((type . "pane") (pane . ,pane))))
+        (cl-letf (((symbol-function 'herdr-agent-get) (lambda (_terminal) entry))
                   ((symbol-function 'limen-usage-report)
                    (lambda (_server _pane usage) (push usage reported))))
           (limen-usage--report "/tmp/alpha.sock" "%1" file 'claude "s" nil)
@@ -291,7 +286,11 @@ A SIDECHAIN line is marked as a subagent's."
           (setq reported nil)
           (limen-usage--report "/tmp/alpha.sock" "%1" file 'claude "other" nil)
           (should (equal reported '((150000 . 200000))))
-          (should-not (gethash "other" limen-usage--session-windows)))
+          (should-not (gethash "other" limen-usage--session-windows))
+          (setq reported nil
+                entry '((pane_id . "t1") (tokens . ((context . "120k/1M")))))
+          (limen-usage--report "/tmp/alpha.sock" "t1" file 'claude "other" nil)
+          (should (equal reported '((150000 . 1000000)))))
       (delete-file file))))
 
 (ert-deftest limen-usage-passes-over-an-agent-already-counted ()
