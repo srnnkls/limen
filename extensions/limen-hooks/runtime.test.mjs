@@ -182,3 +182,48 @@ test("Hooks register once when the module is loaded twice", async () => {
   await waitFor(() => hooks.calls.length > 0);
   assert.equal(hooks.calls.length, 1);
 });
+
+function fakeTerminal() {
+  const written = [];
+  return { written, write: (text) => written.push(text) };
+}
+
+async function statusRun(env, harness = "pi") {
+  const pi = fakePi();
+  const terminal = fakeTerminal();
+  await createLimenHooks({ env, harness, spawn: fakeSpawn().spawn, write: terminal.write })(pi);
+  const context = fakeContext();
+  await pi.handlers.get("session_start")({ type: "session_start", reason: "startup" }, context);
+  await pi.handlers.get("before_agent_start")({ type: "before_agent_start", prompt: "go" }, context);
+  await pi.handlers.get("ui_prompt_start")(
+    { type: "ui_prompt_start", kind: "confirm", title: "Allow rm?" },
+    context,
+  );
+  await pi.handlers.get("ui_prompt_end")({ type: "ui_prompt_end" }, context);
+  await pi.handlers.get("ui_prompt_start")({ type: "ui_prompt_start", kind: "select" }, context);
+  await pi.handlers.get("ui_prompt_end")({ type: "ui_prompt_end" }, context);
+  await pi.handlers.get("agent_settled")({ type: "agent_settled" }, context);
+  await pi.handlers.get("session_shutdown")({ type: "session_shutdown", reason: "quit" }, context);
+  return terminal.written;
+}
+
+test("Status reaches an hc terminal as OSC 7501 through a turn", async () => {
+  const written = await statusRun({ HC_TERMINAL_ID: "t-1" });
+  const title = Buffer.from("Allow rm?").toString("base64");
+
+  assert.deepEqual(written, [
+    "\x1b]7501;state=idle:app=pi\x1b\\",
+    "\x1b]7501;state=working:app=pi\x1b\\",
+    `\x1b]7501;state=blocked:kind=permission:app=pi:title=${title}\x1b\\`,
+    "\x1b]7501;state=working:app=pi\x1b\\",
+    "\x1b]7501;state=blocked:kind=question:app=pi\x1b\\",
+    "\x1b]7501;state=working:app=pi\x1b\\",
+    "\x1b]7501;state=done:app=pi\x1b\\",
+    "\x1b]7501;state=clear:app=pi\x1b\\",
+  ]);
+});
+
+test("Status stays silent outside an hc terminal and under Oh My Pi", async () => {
+  assert.deepEqual(await statusRun({}), []);
+  assert.deepEqual(await statusRun({ HC_TERMINAL_ID: "t-1" }, "omp"), []);
+});

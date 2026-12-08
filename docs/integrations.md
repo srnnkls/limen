@@ -77,6 +77,12 @@ them in any terminal, launched or adopted.
 | `model_select` | `PostModelSwitch` |
 | `session_shutdown` | `SessionEnd` |
 
+Under Pi in a herdr-core terminal, where `HC_TERMINAL_ID` is set, the extension also reports the
+agent's state to the terminal as OSC 7501: `idle` at `session_start`, `working` at
+`before_agent_start`, `done` at `agent_settled`, `blocked` while a UI prompt waits (kind
+`permission` for a confirmation, `question` otherwise), and `clear` at `session_shutdown`. Oh My Pi
+reports its own.
+
 `extensions/limen-mcp` does nothing unless `LIMEN_MCP_URL`, `LIMEN_MCP_TOKEN` and
 `LIMEN_MCP_SESSION` are set, which `limen-herdr-mcp` arranges for a launched terminal. It then mirrors
 the route's MCP tools, the diff tools, as `limen_diff_open`, `limen_diff_close` and

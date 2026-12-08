@@ -38,6 +38,55 @@ function editFields(input) {
   return { tool_input: path ? { ...input, file_path: path } : input };
 }
 
+const PROMPT_KINDS = { confirm: "permission" };
+
+function base64(text) {
+  return Buffer.from(text, "utf8").toString("base64");
+}
+
+export function statusSequence(state, { kind, app, title } = {}) {
+  const fields = [`state=${state}`];
+  if (kind) fields.push(`kind=${kind}`);
+  if (app) fields.push(`app=${app}`);
+  if (title) fields.push(`title=${base64(title)}`);
+  return `\x1b]7501;${fields.join(":")}\x1b\\`;
+}
+
+function terminalWriter() {
+  const stdout = typeof process === "undefined" ? null : process.stdout;
+  return stdout?.isTTY ? (text) => stdout.write(text) : null;
+}
+
+export function createStatusReporter(options = {}) {
+  const env = options.env ?? process.env;
+  const harness = options.harness ?? harnessName();
+  const write =
+    env.HC_TERMINAL_ID && harness === "pi" ? (options.write ?? terminalWriter()) : null;
+  let settled = "idle";
+
+  const report = (state, fields) => {
+    if (!write) return;
+    try {
+      write(statusSequence(state, { app: harness, ...fields }));
+    } catch {}
+  };
+  return {
+    settle(state) {
+      settled = state;
+      report(state);
+    },
+    block(kind, title) {
+      report("blocked", { kind: PROMPT_KINDS[kind] ?? "question", title });
+    },
+    unblock() {
+      report(settled);
+    },
+    clear() {
+      report("clear");
+    },
+  };
+}
+
 export function createHookCaller(options = {}) {
   const env = options.env ?? process.env;
   const provider = env.LIMEN_PROVIDER ?? options.harness ?? harnessName();
@@ -85,21 +134,24 @@ export function createHookCaller(options = {}) {
 
 export function createLimenHooks(options = {}) {
   const callHook = createHookCaller(options);
+  const status = createStatusReporter(options);
 
   return async function limenHooks(pi) {
     if (pi[LOADED]) return;
     pi[LOADED] = true;
 
-    pi.on("session_start", (event, context) =>
-      callHook("SessionStart", {
+    pi.on("session_start", (event, context) => {
+      status.settle("idle");
+      return callHook("SessionStart", {
         source: SESSION_SOURCES[event?.reason] ?? "startup",
         model: context?.model?.id,
         ...sessionFields(context),
         ...usageFields(context),
-      }),
-    );
+      });
+    });
 
     pi.on("before_agent_start", async (event, context) => {
+      status.settle("working");
       const answer = await callHook("UserPromptSubmit", {
         prompt: event?.prompt,
         ...sessionFields(context),
@@ -129,6 +181,7 @@ export function createLimenHooks(options = {}) {
     });
 
     pi.on("agent_settled", (_event, context) => {
+      status.settle("done");
       callHook("Stop", {
         stop_hook_active: false,
         ...sessionFields(context),
@@ -144,8 +197,13 @@ export function createLimenHooks(options = {}) {
       });
     });
 
-    pi.on("session_shutdown", (event, context) =>
-      callHook("SessionEnd", { reason: event?.reason, ...sessionFields(context) }),
-    );
+    pi.on("ui_prompt_start", (event) => status.block(event?.kind, event?.title));
+
+    pi.on("ui_prompt_end", () => status.unblock());
+
+    pi.on("session_shutdown", (event, context) => {
+      status.clear();
+      return callHook("SessionEnd", { reason: event?.reason, ...sessionFields(context) });
+    });
   };
 }
