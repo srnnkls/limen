@@ -50,9 +50,10 @@
 (defvar scholia-edit-icon-fallback)
 (declare-function scholia-herdr-annotations "ext:scholia-herdr"
                   (scope &optional beg end))
-(declare-function scholia-herdr-render "ext:scholia-herdr"
-                  (scope entries &optional session))
-(defvar scholia-export-directory)
+(declare-function scholia-export--threads "ext:scholia-export" (annotations))
+(declare-function herdr-message-quote "ext:herdr-agent"
+                  (text &optional place conversation))
+(declare-function herdr-message--conversation-p "ext:herdr-agent" (target))
 (defvar scholia-visible-sessions)
 (defvar scholia-project-sessions)
 (defvar scholia-mode)
@@ -279,12 +280,43 @@ The session BUFFER annotates into is named unless it is the default one."
                 (concat session " · "))
               (or (alist-get scope limen-scholia-scopes) "off")))))
 
-(defun limen-scholia-composer-payload (buffer scope place)
-  "Return BUFFER's annotations SCOPE takes as a send carries them, or nil.
+(defun limen-scholia--lines (annotation)
+  "Return the line, or the range of lines, the text ANNOTATION marks covers."
+  (let* ((line (scholia-db-annotation-line annotation))
+         (marked (or (scholia-db-annotation-annotated-text annotation) ""))
+         (last (+ line (cl-count ?\n (string-remove-suffix "\n" marked)))))
+    (if (= line last)
+        (number-to-string line)
+      (format "%d-%d" line last))))
+
+(defun limen-scholia--thread-text (thread file root conversation)
+  "Return THREAD as a message about its marked text carries it.
+The text the thread's root marks in FILE is quoted as a selection would
+be, FILE named relative to ROOT, and every note of the thread follows
+as the message would.  Text marked in a buffer that visits no file is
+named nowhere, and quoted as what was said where CONVERSATION holds."
+  (let* ((head (caar thread))
+         (line (scholia-db-annotation-line head))
+         (place (and file
+                     (concat (file-relative-name file root)
+                             (if line (concat ":" (limen-scholia--lines head)) "")))))
+    (string-join
+     (delq nil
+           (cons (herdr-message-quote
+                  (or (and line (scholia-db-annotation-annotated-text head)) "")
+                  place
+                  (and (null file) conversation))
+                 (mapcar (lambda (entry) (scholia-db-annotation-text (car entry)))
+                         thread)))
+     "\n\n")))
+
+(defun limen-scholia-composer-payload (buffer scope place &optional target)
+  "Return BUFFER's annotations SCOPE takes as a message to TARGET carries them.
 PLACE is the region the message was begun over, as a cons of its
-positions, or point consed onto itself.  They are rendered as scholia's
-own sends render them, files named relative to BUFFER's project; a
-session's files outside that project are left out."
+positions, or point consed onto itself.  Each thread is quoted as a
+selection of the text it marks, its notes below, files named relative to
+BUFFER's project; a session's files outside that project are left out.
+Nil comes back where SCOPE takes none."
   (with-current-buffer buffer
     (let* ((root (limen--project-root default-directory))
            (entries (seq-filter
@@ -294,10 +326,18 @@ session's files outside that project are left out."
                                 (limen-project-file-p (car entry) root))))
                      (save-excursion
                        (goto-char (car place))
-                       (scholia-herdr-annotations scope (car place) (cdr place))))))
+                       (scholia-herdr-annotations scope (car place) (cdr place)))))
+           (conversation (and target (herdr-message--conversation-p target))))
       (when entries
-        (let ((scholia-export-directory root))
-          (scholia-herdr-render scope entries))))))
+        (string-join
+         (mapcan (pcase-lambda (`(,file . ,annotations))
+                   (let ((threads (scholia-export--threads annotations)))
+                     (mapcar (lambda (thread)
+                               (limen-scholia--thread-text
+                                thread file root conversation))
+                             (append (car threads) (cdr threads)))))
+                 entries)
+         "\n\n")))))
 
 (limen-register-operation
  "annotation.sessions" #'limen-scholia--sessions-operation

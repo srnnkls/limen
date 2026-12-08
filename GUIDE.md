@@ -721,15 +721,20 @@ While the field is open:
 With `limen-scholia` loaded and `scholia-mode` on where the field opens, the status line shows
 scholia's annotation glyph, drawn like the model and effort glyphs, the session's name unless it
 is the default, and the annotations the message carries. They go just above the message and under any quoted
-selection, rendered as scholia's own sends render them, in `scholia-herdr-send-format`; a message
-carrying annotations may be left empty:
+selection, each quoted the way a selection is: the text it marks fenced under an `@` mention of its
+file and lines, its note and replies below. Text marked in the agent's own conversation is a
+blockquote instead. A message carrying annotations may be left empty:
 
-```text
-Scholia annotations · session default · scope point
-- src/app.typ:16:1-24 — Too narrow here?
-  > #set par(justify: false)
-  ↳ ana: Fixed in the template.
+````text
+@src/app.typ:16
 ```
+#set par(justify: false)
+```
+
+Too narrow here?
+
+Fixed in the template.
+````
 
 The scope you pick carries over to every field after it. `limen-message-annotations` sets the one
 a field starts with until you pick one; the default carries none.

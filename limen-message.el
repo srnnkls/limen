@@ -179,7 +179,8 @@ glyph is raised to stay centred on its line."
 (declare-function limen-scholia-composer-p "limen-scholia" (buffer))
 (declare-function limen-scholia-composer-part "limen-scholia" (buffer scope))
 (declare-function limen-scholia-composer-glyph "limen-scholia" ())
-(declare-function limen-scholia-composer-payload "limen-scholia" (buffer scope place))
+(declare-function limen-scholia-composer-payload "limen-scholia"
+                  (buffer scope place &optional target))
 (defvar limen-scholia-scopes)
 (defvar herdr-message-preface-functions)
 (declare-function memex-cancel-rpc "ext:memex-core" (process))
@@ -713,7 +714,8 @@ the session's, in turn; the status line names the one taken."
               (scope (limen-message--state-annotations state))
               ((limen-message--annotations-p state)))
     (limen-scholia-composer-payload (limen-message--state-buffer state)
-                                    scope (limen-message--state-place state))))
+                                    scope (limen-message--state-place state)
+                                    target)))
 
 (defun limen-message--send-setting (state command value)
   "Hand VALUE to STATE's agent through COMMAND.

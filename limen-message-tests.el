@@ -1535,7 +1535,8 @@ where Codex ended up in PLACE."
                ((symbol-function 'limen-scholia-composer-part)
                 (lambda (_buffer scope) (format "notes %s" scope)))
                ((symbol-function 'limen-scholia-composer-payload)
-                (lambda (_buffer scope place) (format "%s %S" scope place))))
+                (lambda (_buffer scope place &optional _target)
+                  (format "%s %S" scope place))))
        ,@body)))
 
 (ert-deftest limen-message-annotations-step-through-the-scopes-the-field-has ()
