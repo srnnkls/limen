@@ -23,7 +23,7 @@
 (require 'limen-hooks)
 (require 'limen-transcript)
 
-(declare-function herdr-status-agent-row "ext:herdr-status" (entry widths workspaces))
+(declare-function herdr-status-agent-row "ext:herdr-status" (entry widths))
 (declare-function herdr-status-request-refresh "ext:herdr-status" ())
 (declare-function herdr-status-redraw-cached "ext:herdr-status" (&optional ready-p))
 (declare-function herdr-status-cached-agents "ext:herdr-status" ())
@@ -1035,8 +1035,8 @@ other case renders the question read-only."
         (terminal (alist-get 'terminal_id agent)))
     (and server terminal (cons server terminal))))
 
-(defun limen-inbox--insert-section (agents widths _tabs workspaces)
-  "Insert the Inbox section for AGENTS on WIDTHS, labelled via WORKSPACES."
+(defun limen-inbox--insert-section (agents widths)
+  "Insert the Inbox section for AGENTS on WIDTHS."
   (when-let* ((groups (limen-inbox--groups agents)))
     (magit-insert-section (limen-inbox)
       (magit-insert-heading
@@ -1048,7 +1048,7 @@ other case renders the question read-only."
 	(let ((target (limen-inbox--agent-target agent))
 	      (last-qids (limen-inbox--last-qids questions)))
 	  (magit-insert-section (herdr-status-agent agent)
-	    (magit-insert-heading (herdr-status-agent-row agent widths workspaces))
+	    (magit-insert-heading (herdr-status-agent-row agent widths))
 	    (magit-insert-section-body
 	      (dolist (question questions)
 		(limen-inbox--insert-question
