@@ -58,26 +58,30 @@ impl Provider {
 pub enum SessionKey {
     /// A session Limen launched, named by `LIMEN_SESSION`.
     Session(String),
-    /// An agent in a Herdr pane, named by its server socket and pane.
-    Pane {
-        /// The Herdr server's socket path.
+    /// An agent in an hc terminal, named by its core socket and terminal id.
+    Terminal {
+        /// The hc core's socket path.
         server: String,
-        /// The pane's id on that server.
-        pane: String,
+        /// The terminal's id on that core.
+        terminal: String,
     },
 }
 
 impl SessionKey {
     /// The key for a hook run with these environment values, or none outside any session.
     #[must_use]
-    pub fn derive(session: Option<&str>, server: Option<&str>, pane: Option<&str>) -> Option<Self> {
+    pub fn derive(
+        session: Option<&str>,
+        server: Option<&str>,
+        terminal: Option<&str>,
+    ) -> Option<Self> {
         let present = |value: Option<&str>| value.filter(|v| !v.is_empty()).map(str::to_owned);
         if let Some(id) = present(session) {
             return Some(Self::Session(id));
         }
-        Some(Self::Pane {
+        Some(Self::Terminal {
             server: present(server)?,
-            pane: present(pane)?,
+            terminal: present(terminal)?,
         })
     }
 
@@ -86,8 +90,8 @@ impl SessionKey {
     pub fn to_bytes(&self) -> Vec<u8> {
         match self {
             Self::Session(id) => [b"s\0", id.as_bytes()].concat(),
-            Self::Pane { server, pane } => {
-                [b"h\0", server.as_bytes(), b"\0", pane.as_bytes()].concat()
+            Self::Terminal { server, terminal } => {
+                [b"h\0", server.as_bytes(), b"\0", terminal.as_bytes()].concat()
             }
         }
     }
@@ -101,9 +105,9 @@ pub struct HookFrame {
     pub provider: Provider,
     /// `LIMEN_SESSION`, for a session Limen launched.
     pub session: Option<String>,
-    /// `HERDR_SOCKET_PATH`, for an agent in a Herdr pane.
+    /// `HC_TERMINAL_SOCKET`, for an agent in an hc terminal.
     pub server: Option<String>,
-    /// `HERDR_PANE_ID`, for an agent in a Herdr pane.
+    /// `HC_TERMINAL_ID`, for an agent in an hc terminal.
     pub pane: Option<String>,
     /// The hook's working directory.
     pub cwd: String,
@@ -214,8 +218,8 @@ mod tests {
         HookFrame {
             provider: Provider::Claude,
             session: session.map(str::to_owned),
-            server: Some("/run/h.sock".into()),
-            pane: Some("w1:p2".into()),
+            server: Some("/run/hc.sock".into()),
+            pane: Some("t2".into()),
             cwd: "/work".into(),
             payload: payload.as_bytes().to_vec(),
         }
@@ -238,16 +242,16 @@ mod tests {
     }
 
     #[test]
-    fn a_limen_session_wins_over_the_pane() {
+    fn a_limen_session_wins_over_the_terminal() {
         assert_eq!(
             prompt(Some("limen-1")).key(),
             &SessionKey::Session("limen-1".into())
         );
         assert_eq!(
             prompt(None).key(),
-            &SessionKey::Pane {
-                server: "/run/h.sock".into(),
-                pane: "w1:p2".into()
+            &SessionKey::Terminal {
+                server: "/run/hc.sock".into(),
+                terminal: "t2".into()
             }
         );
     }
@@ -262,12 +266,12 @@ mod tests {
     #[test]
     fn keys_encode_apart() {
         let session = SessionKey::Session("a\0b".into()).to_bytes();
-        let pane = SessionKey::Pane {
+        let terminal = SessionKey::Terminal {
             server: "a".into(),
-            pane: "b".into(),
+            terminal: "b".into(),
         }
         .to_bytes();
-        assert_ne!(session, pane);
+        assert_ne!(session, terminal);
     }
 
     #[test]

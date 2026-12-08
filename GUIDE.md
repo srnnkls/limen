@@ -470,8 +470,8 @@ event it needs, and installs `limen hook claude` or `limen hook codex` beside yo
 Limen's entries alone. The command installed is `limen-hooks-command` when set, otherwise the
 `limen` on `exec-path`, otherwise the package's `bin/limen`.
 
-`limen hook` does nothing unless the pane was set up by Herdr (`HERDR_ENV=1`) or launched by Limen
-(`LIMEN_SESSION`). It gives up after `LIMEN_HOOK_TIMEOUT` seconds, 3 by default, when Emacs is
+`limen hook` does nothing unless it runs in an hc terminal (`HC_TERMINAL_ID`) or an agent launched
+by Limen (`LIMEN_SESSION`). It gives up after `LIMEN_HOOK_TIMEOUT` seconds, 3 by default, when Emacs is
 busy or absent, and it exits 0 without output on any failure, so a prompt is never blocked.
 
 Two events carry context:
@@ -835,10 +835,11 @@ Start at the command line and work outwards:
    without a session.
 5. The harness settings: does `settings.json` or `hooks.json` hold `limen hook`? Run
    `M-x limen-hooks-install` for that harness.
-6. The hook itself: pipe a payload into it from the agent's pane,
+6. The hook itself: pipe a payload into it from the agent's terminal,
    `echo '{"hook_event_name":"UserPromptSubmit","prompt":"x"}' | limen hook claude`, and see
-   whether a context block comes back. No output means the pane lacks `LIMEN_SESSION` and
-   `HERDR_ENV`, Emacs took longer than `LIMEN_HOOK_TIMEOUT`, or no session answers for the pane.
+   whether a context block comes back. No output means the terminal lacks `LIMEN_SESSION` and
+   `HC_TERMINAL_ID`, Emacs took longer than `LIMEN_HOOK_TIMEOUT`, or no session answers for the
+   terminal.
 7. An attached-only option: the context block and edit review skip agents whose terminal Emacs
    does not show, and the inbox skips agents Emacs holds no session for.
 

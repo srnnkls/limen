@@ -1606,8 +1606,8 @@
                                       (concat "LIMEN_IO=" (expand-file-name "no-io" directory))
                                       (concat "LIMEN_CAPTURE=" capture)
                                       (concat "LIMEN_RESPONSE=" response)
-                                      "LIMEN_SESSION" "HERDR_ENV" "LIMEN_FAIL"
-                                      "LIMEN_SLOW" "HERDR_SOCKET_PATH" "HERDR_PANE_ID")
+                                      "LIMEN_SESSION" "HC_TERMINAL_ID" "LIMEN_FAIL"
+                                      "LIMEN_SLOW" "HC_TERMINAL_SOCKET")
                                 process-environment)))
                    (with-temp-buffer
                      (cons (apply #'process-file launcher payload-file t nil arguments)
@@ -1640,16 +1640,15 @@
                 (should (equal (decoded (alist-get 'server_base64 request)) ""))
                 (should (equal (decoded (alist-get 'pane_base64 request)) ""))))
             (pcase-let ((`(,status . ,text)
-                         (run '("HERDR_ENV=1" "HERDR_SOCKET_PATH=/tmp/h.sock"
-                                "HERDR_PANE_ID=%7")
+                         (run '("HC_TERMINAL_SOCKET=/tmp/hc.sock" "HC_TERMINAL_ID=t7")
                               "hook" "codex")))
               (should (= status 0))
               (should (equal (string-trim text) output))
               (let ((request (captured)))
                 (should (equal (decoded (alist-get 'session_base64 request)) ""))
                 (should (equal (decoded (alist-get 'server_base64 request))
-                               "/tmp/h.sock"))
-                (should (equal (decoded (alist-get 'pane_base64 request)) "%7"))))
+                               "/tmp/hc.sock"))
+                (should (equal (decoded (alist-get 'pane_base64 request)) "t7"))))
             (pcase-let ((`(,status . ,text) (run nil "hook" "claude")))
               (should (= status 0))
               (should (equal text ""))

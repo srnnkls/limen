@@ -209,8 +209,8 @@ Claude shares 1.5 s among every SessionEnd hook and Codex clamps them to 3 s.")
   "Functions run for every answered hook event.
 A feature joins through `limen-hooks-subscribe' rather than directly,
 so the events it reads are installed along with it.  Each receives the
-provider name, the decoded payload extended with the `server' and `pane'
-of the Herdr pane, the resolved Limen session or nil, and the request
+provider name, the decoded payload extended with the `server' socket
+and the `pane', the hc terminal id the hook ran in, the resolved Limen session or nil, and the request
 context.  The payload's `context' is non-nil when the answer carries
 context: on a `UserPromptSubmit' event, or mid-turn on one of the
 provider's `turn-context-events', for an agent the hook answers.  A

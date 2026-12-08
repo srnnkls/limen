@@ -16,10 +16,11 @@ use wire::{ACK, ShimAnswer};
 /// The longest a hook waits for the holder's answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Whether a hook runs inside an agent Limen or Herdr knows, per `var`.
+/// Whether a hook runs inside an agent Limen launched or an hc terminal, per `var`.
 pub fn in_session(var: &impl Fn(&str) -> Option<String>) -> bool {
-    var("LIMEN_SESSION").is_some_and(|value| !value.is_empty())
-        || var("HERDR_ENV").as_deref() == Some("1")
+    ["LIMEN_SESSION", "HC_TERMINAL_ID"]
+        .iter()
+        .any(|name| var(name).is_some_and(|value| !value.is_empty()))
 }
 
 /// Runs the hook for `provider`, reading the payload from `input` and printing to `output`.
@@ -42,8 +43,8 @@ pub fn run(
     let frame = HookFrame {
         provider,
         session: var("LIMEN_SESSION"),
-        server: var("HERDR_SOCKET_PATH"),
-        pane: var("HERDR_PANE_ID"),
+        server: var("HC_TERMINAL_SOCKET"),
+        pane: var("HC_TERMINAL_ID"),
         cwd: cwd.to_string_lossy().into_owned(),
         payload,
     };
@@ -104,7 +105,10 @@ mod tests {
             &|name: &str| (name == "LIMEN_SESSION").then(|| "s".into())
         ));
         assert!(in_session(
-            &|name: &str| (name == "HERDR_ENV").then(|| "1".into())
+            &|name: &str| (name == "HC_TERMINAL_ID").then(|| "t3".into())
+        ));
+        assert!(!in_session(
+            &|name: &str| (name == "HC_TERMINAL_ID").then(String::new)
         ));
         assert!(!in_session(&|_: &str| None));
     }

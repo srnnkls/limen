@@ -556,7 +556,7 @@ limen hook claude|codex|pi|omp
 ```
 
 Read a hook payload from standard input and print the harness's hook output. Exits 0 without
-output unless `LIMEN_SESSION` or `HERDR_ENV=1` is set, when Emacs does not answer within
+output unless `LIMEN_SESSION` or `HC_TERMINAL_ID` is set, when Emacs does not answer within
 `LIMEN_HOOK_TIMEOUT` seconds, and on any error. The payload is described in
 [docs/hook-payload.md](docs/hook-payload.md).
 
@@ -580,8 +580,7 @@ is non-nil.
 | `LIMEN_PROVIDER` | the hooks extension | the harness name; set by `limen-herdr-mode` |
 | `LIMEN_COMMAND` | the hooks extension | the command the hooks extension runs; default `limen` |
 | `LIMEN_MCP_URL`, `LIMEN_MCP_TOKEN`, `LIMEN_MCP_SESSION` | Pi, Oh My Pi, Codex | the pane's MCP route; set by `limen-herdr-mode` under `limen-herdr-mcp` |
-| `HERDR_ENV` | `limen hook` | `1` in a Herdr pane |
-| `HERDR_SOCKET_PATH`, `HERDR_PANE_ID` | `limen hook` | the Herdr server and pane the hook ran in |
+| `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET` | `limen hook` | the hc terminal the hook ran in (`tN`) and its core's socket |
 | `CLAUDE_CONFIG_DIR` | Emacs | Claude Code's configuration directory; default `~/.claude` |
 | `CODEX_HOME` | Emacs | Codex's directory; default `~/.codex` |
 | `PI_HOME`, `OMP_HOME` | Emacs | Pi's and Oh My Pi's directories; default `~/.pi`, `~/.omp` |

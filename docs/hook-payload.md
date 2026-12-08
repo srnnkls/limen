@@ -6,7 +6,8 @@ answers. [GUIDE.md](../GUIDE.md#prompt-hooks) covers the features themselves.
 
 The names are Claude Code's. Claude Code and Codex send them natively; for Pi and Oh My Pi,
 `extensions/limen-hooks` translates the harness's events before it runs `limen hook <provider>`.
-`limen-hooks-output` adds `server` and `pane`, the Herdr server and pane the hook ran in, and
+`limen-hooks-output` adds `server` and `pane`, the hc core socket and the terminal (`tN`) the hook
+ran in, and
 hands the payload to every subscribed feature.
 
 ## Fields of every event
