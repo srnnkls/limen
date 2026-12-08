@@ -97,10 +97,13 @@ touches a transcript it resumes without adding to it."
 (defun limen-transcript--claude-answer-p (record)
   "Return non-nil when RECORD is an answer of the conversation itself.
 A subagent's answers share the transcript and are marked apart; they
-hold a context window of their own, not the one being read."
-  (and (equal (alist-get 'type record) "assistant")
-       (not (alist-get 'isSidechain record))
-       (alist-get 'usage (alist-get 'message record))))
+hold a context window of their own, not the one being read.  Claude
+writes some notices of its own as answers from the model `<synthetic>'."
+  (let ((message (alist-get 'message record)))
+    (and (equal (alist-get 'type record) "assistant")
+         (not (alist-get 'isSidechain record))
+         (not (equal (alist-get 'model message) "<synthetic>"))
+         (alist-get 'usage message))))
 
 (defun limen-transcript-claude-answer (text)
   "Return what Claude's last answer in TEXT accounts for, or nil.

@@ -131,5 +131,15 @@
           (should-not (limen-transcript-last-time file)))
       (delete-file file))))
 
+(ert-deftest limen-transcript-passes-over-claude-s-own-notices ()
+  "An answer from the `<synthetic>' model is Claude's, not the model's."
+  (let ((file (limen-transcript-tests--file
+               (concat "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":1}}}\n"
+                       "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"usage\":{\"input_tokens\":0}}}\n"))))
+    (unwind-protect
+        (should (equal (alist-get 'model (limen-transcript-answer file 'claude))
+                       "claude-opus-5-5"))
+      (delete-file file))))
+
 (provide 'limen-transcript-tests)
 ;;; limen-transcript-tests.el ends here
