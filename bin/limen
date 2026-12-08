@@ -329,9 +329,9 @@ EOF
 
 agents_list_help() {
     cat <<'EOF'
-List the live Herdr agents by editor workspace, and the herds they form.
+List the hc core's agents by editor workspace, and the herds they form.
 
-Requires limen-herd in Emacs.
+Requires limen-herd and herdr.el in Emacs.
 
 Usage: limen agents list [OPTIONS]
 

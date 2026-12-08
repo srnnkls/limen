@@ -51,15 +51,14 @@
 (declare-function herdr-herd--read-session "ext:herdr-herd" (&optional prompt))
 (declare-function herdr-herd--read-entries "ext:herdr-herd" (session &optional prompt))
 (declare-function herdr-agent--subscribe-if-live "ext:herdr-agent" (server-key))
-(declare-function herdr-all-sessions "ext:herdr" ())
 (declare-function herdr-entry-directory "ext:herdr" (entry))
 (declare-function herdr-workspace-label "ext:herdr" (directory))
 (declare-function herdr-status-refresh "ext:herdr-status" ())
 (declare-function herdr-server-key "ext:herdr-core" ())
+(declare-function herdr-agents "ext:herdr" ())
 (defvar herdr-herd-protocol-functions)
 (defvar herdr-herd-sent-functions)
 (defvar herdr-agent-event-functions)
-(defvar herdr-session)
 
 (defgroup limen-herd nil
   "Herd notices through agent hooks."
@@ -148,8 +147,8 @@ A workspace toggled on its project dashboard keeps its own setting."
   :group 'limen-herd)
 
 (defcustom limen-herd-workspace-protocol "\
-Reach one: herdr agent prompt <pane> \"<msg>\" (interrupts; `herdr agent
-get <pane>' first). Others: limen agents list [--workspace <label>].
+Reach one: hc send <terminal> \"<msg>\" (`hc get <terminal>' shows whether
+it is busy). Others: limen agents list [--workspace <label>].
 Arrivals are announced like this; do not reply."
   "What an agent in an aware workspace is told after who else is there."
   :type 'string
@@ -330,25 +329,26 @@ unless this drain pass already asked."
   (seq-find (lambda (agent) (equal (limen-herd--entry-key agent) key))
             (cdr limen-herd--snapshot)))
 
-(defun limen-herd--patch-agents (key pane)
-  "Apply herdr's PANE data for the pane KEY to the live agents it reported.
-An agent herdr reports in a pane they lack, or a pane whose label or
+(defun limen-herd--patch-agents (key terminal)
+  "Apply hc's TERMINAL entry for the terminal KEY to the live agents reported.
+An agent in a terminal they lack, or a terminal whose name, labels or
 agent session changed, makes them stale."
   (when-let* ((agents (cdr limen-herd--snapshot)))
     (let ((entry (limen-herd--known-agent key)))
       (cond
        ((null entry)
-        (when (alist-get 'agent_session pane)
+        (unless (member (alist-get 'agent_status terminal) '(nil "unknown"))
           (setq limen-herd--snapshot nil)))
-       ((not (and (equal (alist-get 'label pane) (alist-get 'pane_label entry))
-                  (equal (alist-get 'value (alist-get 'agent_session pane))
+       ((not (and (equal (alist-get 'name terminal) (alist-get 'name entry))
+                  (equal (alist-get 'tokens terminal) (alist-get 'tokens entry))
+                  (equal (alist-get 'value (alist-get 'agent_session terminal))
                          (alist-get 'value (alist-get 'agent_session entry)))))
         (setq limen-herd--snapshot nil))
-       ((alist-get 'agent_status pane)
+       ((alist-get 'agent_status terminal)
         (setcdr limen-herd--snapshot
                 (mapcar (lambda (agent)
                           (if (eq agent entry)
-                              (cons (cons 'agent_status (alist-get 'agent_status pane))
+                              (cons (cons 'agent_status (alist-get 'agent_status terminal))
                                     (assq-delete-all 'agent_status (copy-alist agent)))
                             agent))
                         agents)))))))
@@ -511,13 +511,11 @@ to herdr is queued, so the hook answers without waiting on it."
 ;;; Herdr state changes
 
 (defun limen-herd--subscribe ()
-  "Hear herdr's pane events from every session Emacs may talk to."
+  "Hear the hc core's terminal events."
   (when (featurep 'herdr-agent)
-    (dolist (session (herdr-all-sessions))
-      (condition-case nil
-          (let ((herdr-session session))
-            (herdr-agent--subscribe-if-live (herdr-server-key)))
-        (error nil)))))
+    (condition-case nil
+        (herdr-agent--subscribe-if-live (herdr-server-key))
+      (error nil))))
 
 (defconst limen-herd--hook-lookback 10
   "Seconds before a herdr state change during which a hook counts as its report.")
@@ -602,24 +600,26 @@ STARTED is when herdr reported the change."
       (when kind
         (limen-herd--schedule key kind entry)))))
 
-(defun limen-herd--on-herdr-event (server-key type data)
-  "Read the agent status out of herdr's TYPE event DATA from SERVER-KEY."
-  (pcase type
-    ((or "pane.updated" "pane.agent_detected" "pane.moved")
-     (let ((pane (or (alist-get 'pane data) data)))
-       (when-let* ((key (limen-herd--pane-key server-key (alist-get 'pane_id pane))))
-         (cond
-          ((equal type "pane.moved") (setq limen-herd--snapshot nil))
-          ((equal type "pane.updated") (limen-herd--patch-agents key pane))
-          ((alist-get 'released pane) (limen-herd--drop-agent key))
-          ((and (alist-get 'agent pane) (not (limen-herd--known-agent key)))
-           (setq limen-herd--snapshot nil))))
-       (when-let* ((status (alist-get 'agent_status pane)))
-         (limen-herd--observe server-key (alist-get 'pane_id pane) status))))
-    ((or "pane.exited" "pane.closed")
-     (when-let* ((key (limen-herd--pane-key server-key (alist-get 'pane_id data))))
-       (limen-herd--drop-agent key))
-     (limen-herd--observe server-key (alist-get 'pane_id data) "done"))))
+(defconst limen-herd--status-events '("snapshot" "created" "restarted" "status")
+  "The hc terminal events whose entry carries a status worth observing.")
+
+(defun limen-herd--on-herdr-event (server-key type entry)
+  "Read the agent status out of hc's TYPE event about terminal ENTRY.
+SERVER-KEY names the core the event came from."
+  (let* ((terminal (alist-get 'pane_id entry))
+         (key (limen-herd--pane-key server-key terminal)))
+    (when key
+      (cond
+       ((member type '("finished" "removed" "lost"))
+        (limen-herd--drop-agent key)
+        (limen-herd--observe server-key terminal "done"))
+       ((member type '("snapshot" "created" "restarted" "status" "labels" "title"))
+        (limen-herd--patch-agents key entry)))
+      (when-let* (((member type limen-herd--status-events))
+                  (status (alist-get 'agent_status entry))
+                  ((or (not (equal status "unknown"))
+                       (gethash key limen-herd--states))))
+        (limen-herd--observe server-key terminal status)))))
 
 (defun limen-herd--on-sent (entry _text)
   "Mark the turn the herd prompt ENTRY just received as herd traffic."
@@ -649,14 +649,17 @@ a pane label word, e.g. `herdr pane rename <pane> \"%sfinished,exited\"'."
 ;;; Aware workspaces
 
 (defun limen-herd--workspace-label (entry)
-  "Return the label of the editor workspace ENTRY's directory belongs in.
-Asked of herdr once per directory and pass."
-  (when-let* ((directory (herdr-entry-directory entry)))
-    (if-let* ((known (assoc directory limen-herd--labels)))
-        (cdr known)
-      (let ((label (ignore-errors (herdr-workspace-label directory))))
-        (push (cons directory label) limen-herd--labels)
-        label))))
+  "Return the label of the editor workspace ENTRY belongs in.
+That is the `ws' label of its hc terminal; a terminal without one
+belongs where its directory does, asked of herdr once per directory and
+pass."
+  (or (alist-get 'workspace_id entry)
+      (when-let* ((directory (herdr-entry-directory entry)))
+        (if-let* ((known (assoc directory limen-herd--labels)))
+            (cdr known)
+          (let ((label (ignore-errors (herdr-workspace-label directory))))
+            (push (cons directory label) limen-herd--labels)
+            label)))))
 
 (defun limen-herd--workspace-key (entry)
   "Return the (SERVER . LABEL) key of ENTRY's editor workspace, or nil."
@@ -939,37 +942,43 @@ An agent recorded here is never taken for an arrival later."
 
 ;;; Listing
 
+(defun limen-herd--core-agents ()
+  "Return the agents the hc core runs, each entry carrying the core's key."
+  (let ((server (herdr-server-key)))
+    (mapcar (lambda (entry) (cons (cons 'server_key server) entry))
+            (herdr-agents))))
+
 (defun limen-herd--agent-record (entry)
   "Return what `agent.list' reports of the agent ENTRY."
-  `((pane . ,(alist-get 'pane_id entry))
+  `((terminal . ,(alist-get 'terminal_id entry))
     (server . ,(alist-get 'server_key entry))
     (name . ,(limen-herd--agent-name entry))
     (agent . ,(alist-get 'agent entry))
     (status . ,(alist-get 'agent_status entry))
-    (herd . ,(when-let* ((herd (herdr-herd-of-entry entry)))
+    (herd . ,(when-let* (((fboundp 'herdr-herd-of-entry))
+                         (herd (herdr-herd-of-entry entry)))
                (herdr-herd-label herd)))
-    (notify . ,(vconcat (mapcar #'symbol-name
-                                (limen-herd-subscriptions entry))))))
+    (notify . ,(vconcat (and (fboundp 'herdr-herd-label-token)
+                             (mapcar #'symbol-name
+                                     (limen-herd-subscriptions entry)))))))
 
 (defun limen-herd--label< (one other)
   "Return non-nil when label ONE sorts before OTHER, nil labels last."
   (and one (or (null other) (string< one other))))
 
 (defun limen-herd--list (arguments _context)
-  "List the live agents by editor workspace, and the herds they form.
+  "List the hc core's agents by editor workspace, and the herds they form.
 ARGUMENTS may name one `workspace' to keep alone."
   (let ((only (alist-get 'workspace arguments))
-        (limen-herd--agents nil)
-        (limen-herd--fetched nil)
         (limen-herd--labels nil)
         workspaces herds)
-    (dolist (entry (limen-herd--live-agents))
+    (dolist (entry (limen-herd--core-agents))
       (let ((label (limen-herd--workspace-label entry)))
         (when (or (null only) (equal label only))
           (let ((record (limen-herd--agent-record entry)))
             (push record (alist-get label workspaces nil nil #'equal))
             (when-let* ((herd (alist-get 'herd record)))
-              (push (alist-get 'pane record)
+              (push (alist-get 'terminal record)
                     (alist-get herd herds nil nil #'equal)))))))
     `((workspaces
        . ,(vconcat
@@ -984,9 +993,9 @@ ARGUMENTS may name one `workspace' to keep alone."
                            (limen-herd--label< (car one) (car other)))))))
       (herds
        . ,(vconcat
-           (mapcar (pcase-lambda (`(,name . ,panes))
+           (mapcar (pcase-lambda (`(,name . ,terminals))
                      `((name . ,name)
-                       (members . ,(vconcat (nreverse panes)))))
+                       (members . ,(vconcat (nreverse terminals)))))
                    (sort herds
                          (lambda (one other)
                            (limen-herd--label< (car one) (car other))))))))))
@@ -994,11 +1003,11 @@ ARGUMENTS may name one `workspace' to keep alone."
 (limen-register-operation
  "agent.list" #'limen-herd--list
  :command "agents list"
- :description "List the live Herdr agents by editor workspace, and their herds."
+ :description "List the hc core's agents by editor workspace, and their herds."
  :effect 'read
  :parameters '((:name "workspace" :type string
                       :description "Editor workspace label to list alone."))
- :enabled-p (lambda (_context) (fboundp 'herdr-herd-live-agents)))
+ :enabled-p (lambda (_context) (fboundp 'herdr-agents)))
 
 ;;;###autoload
 (define-minor-mode limen-herd-mode

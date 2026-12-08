@@ -582,8 +582,8 @@ call, as hook context the user does not see. Notices never answer notices: a tur
 ### Aware workspaces
 
 With `limen-herd-workspace-awareness` set, the agents of every editor workspace know each other
-without joining a herd. An agent belongs to the workspace `herdr-workspace-label` gives its
-directory, whichever Herdr workspace its pane sits in. Each is told once who else is there, which
+without joining a herd. An agent belongs to the workspace its hc terminal's `ws` label names, or,
+without one, the workspace `herdr-workspace-label` gives its directory. Each is told once who else is there, which
 other workspaces have agents, and how to reach them; an agent
 arriving later gets the same, and the others learn it arrived. `A` in `herdr-status` flips this for
 the dashboard's scope: on a project dashboard for that project's workspace alone, on the global one
@@ -591,10 +591,10 @@ for every workspace without a setting of its own.
 
 ```text
 [workspace] Agents here:
-  w1:p2    memex-index (claude)
+  t2       memex-index (claude)
 Other workspaces: dotfiles (2 agents), herdr (1 agent).
-Reach one: herdr agent prompt <pane> "<msg>" (interrupts; `herdr agent
-get <pane>' first). Others: limen agents list [--workspace <label>].
+Reach one: hc send <terminal> "<msg>" (`hc get <terminal>' shows whether
+it is busy). Others: limen agents list [--workspace <label>].
 Arrivals are announced like this; do not reply.
 ```
 
