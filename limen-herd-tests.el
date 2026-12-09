@@ -205,6 +205,26 @@ and `fetches' how often herdr was asked for the live agents."
                      "[herd limen] a exited.")))
     (should (= (hash-table-count limen-herd--states) 0))))
 
+(ert-deftest limen-herd-a-turn-hc-reports-done-is-finished-not-exited ()
+  (limen-herd-tests--with-herd
+      (list (limen-herd-tests--entry "a" :herd "limen" :workspace "w1")
+            (limen-herd-tests--entry "b" :herd "limen" :workspace "w1"
+                                     :notify "online,prompt,finished,exited"))
+    (let ((limen-herd-workspace-awareness t))
+      (limen-herd--seed)
+      (limen-herd--enqueue #'limen-herd--sync-awareness)
+      (limen-herd-tests--drain)
+      (remhash (limen-herd--pane-key "/tmp/alpha.sock" "term-b") limen-herd--held)
+      (limen-herd-tests--observe "term-a" "working")
+      (limen-herd-tests--observe "term-a" "done")
+      (limen-herd-tests--observe "term-a" "working")
+      (should (equal (limen-herd-tests--held "b")
+                     '("[herd limen] a started a turn."
+                       "[herd limen] a finished a turn."
+                       "[herd limen] a started a turn.")))
+      (should (gethash (limen-herd--pane-key "/tmp/alpha.sock" "term-a")
+                       limen-herd--arrived)))))
+
 (ert-deftest limen-herd-seeding-tells-nobody-about-agents-already-there ()
   (limen-herd-tests--with-herd
       (list (limen-herd-tests--entry "a" :herd "limen" :status "working")

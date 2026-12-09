@@ -519,13 +519,20 @@ to herdr is queued, so the hook answers without waiting on it."
 (defconst limen-herd--hook-lookback 10
   "Seconds before a herdr state change during which a hook counts as its report.")
 
+(defun limen-herd--status (entry)
+  "Return the status of hc terminal ENTRY's agent.
+hc reports a finished turn nobody has looked at yet as done; the agent
+is still there, as idle as one whose turn was seen."
+  (let ((status (alist-get 'agent_status entry)))
+    (if (equal status "done") "idle" status)))
+
 (defun limen-herd--seed ()
   "Record the status herdr reports now for every live agent, telling nobody."
   (when (fboundp 'herdr-herd-live-agents)
     (condition-case nil
         (dolist (entry (limen-herd--fetch-agents))
           (when-let* ((key (limen-herd--entry-key entry)))
-            (puthash key (cons (alist-get 'agent_status entry) entry)
+            (puthash key (cons (limen-herd--status entry) entry)
                      limen-herd--states)))
       (error nil))))
 
@@ -543,7 +550,7 @@ to herdr is queued, so the hook answers without waiting on it."
    ((equal status "unknown") nil)
    ((or (null previous) (equal previous "unknown"))
     (and (member status '("idle" "working" "blocked")) 'online))
-   ((equal status "done") 'exited)
+   ((equal status "exited") 'exited)
    ((and (equal status "working") (equal previous "idle")) 'prompt)
    ((and (equal status "idle") (member previous '("working" "blocked")))
     'finished)))
@@ -584,11 +591,11 @@ STARTED is when herdr reported the change."
               (previous (gethash key limen-herd--states 'unseen))
               ((not (equal (car-safe previous) status))))
     (let* ((known (and (consp previous) (cdr previous)))
-           (entry (or (and (not (equal status "done")) (limen-herd--entry-for key))
+           (entry (or (and (not (equal status "exited")) (limen-herd--entry-for key))
                       known))
            (kind (and entry
                       (limen-herd--transition (car-safe previous) status))))
-      (if (equal status "done")
+      (if (equal status "exited")
           (progn (remhash key limen-herd--states)
                  (remhash key limen-herd--arrived))
         (puthash key (cons status entry) limen-herd--states))
@@ -611,11 +618,11 @@ SERVER-KEY names the core the event came from."
       (cond
        ((member type '("finished" "removed" "lost"))
         (limen-herd--drop-agent key)
-        (limen-herd--observe server-key terminal "done"))
+        (limen-herd--observe server-key terminal "exited"))
        ((member type '("snapshot" "created" "restarted" "status" "labels" "title"))
         (limen-herd--patch-agents key entry)))
       (when-let* (((member type limen-herd--status-events))
-                  (status (alist-get 'agent_status entry))
+                  (status (limen-herd--status entry))
                   ((or (not (equal status "unknown"))
                        (gethash key limen-herd--states))))
         (limen-herd--observe server-key terminal status)))))
