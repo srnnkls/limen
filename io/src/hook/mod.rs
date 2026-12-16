@@ -43,7 +43,14 @@ pub fn run(
         return;
     }
     let runtime = Runtime::from_env(&var);
-    label::update(provider, &payload, &runtime, &var, label::process_env);
+    label::update(
+        provider,
+        &payload,
+        &runtime,
+        &var,
+        label::process_env,
+        label::process,
+    );
     let frame = HookFrame {
         provider,
         session: var("LIMEN_SESSION"),

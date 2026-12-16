@@ -18,6 +18,25 @@ use crate::runtime::Runtime;
 /// The longest the label request waits on the hc core.
 const LABEL_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// The most ancestors the walk from a hook to its agent visits.
+const ANCESTRY_LIMIT: usize = 64;
+
+/// A process as the walk from a hook to its agent sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Process {
+    /// The parent's pid.
+    pub parent: u32,
+    /// The name of the executable it runs, without its directory.
+    pub name: String,
+}
+
+/// The process hc reports in the foreground of a terminal: the terminal's own agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Foreground {
+    pid: u32,
+    name: String,
+}
+
 /// An hc terminal and the core socket it lives on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Terminal {
@@ -128,11 +147,70 @@ pub fn terminal(
     var: impl Fn(&str) -> Option<String>,
     env_of: impl Fn(u32) -> HashMap<String, String>,
 ) -> Option<Terminal> {
-    if provider == Provider::Claude && var("CLAUDE_CODE_SESSION_KIND").as_deref() == Some("bg") {
+    if parked(provider, &var) {
         let job_dir = var("CLAUDE_JOB_DIR").filter(|dir| !dir.is_empty())?;
         return parking_terminal(Path::new(&job_dir), env_of);
     }
     Terminal::from_vars(var)
+}
+
+/// Whether the hook runs in a Claude background job, away from the terminal it labels.
+fn parked(provider: Provider, var: impl Fn(&str) -> Option<String>) -> bool {
+    provider == Provider::Claude && var("CLAUDE_CODE_SESSION_KIND").as_deref() == Some("bg")
+}
+
+/// Whether hook process `hook` runs under `foreground` rather than under an agent it started.
+///
+/// The walk up from `hook` stops at the first process named like `foreground`: a headless
+/// `claude -p` run from inside the terminal's Claude is named alike but is not it.  A walk
+/// that `process_of` cannot follow finds no other agent and counts as the terminal's own.
+fn runs_under(
+    foreground: &Foreground,
+    hook: u32,
+    process_of: impl Fn(u32) -> Option<Process>,
+) -> bool {
+    let mut pid = hook;
+    for _ in 0..ANCESTRY_LIMIT {
+        if pid == foreground.pid {
+            return true;
+        }
+        let Some(process) = process_of(pid) else {
+            return true;
+        };
+        if process.name == foreground.name {
+            return false;
+        }
+        if process.parent <= 1 || process.parent == pid {
+            return true;
+        }
+        pid = process.parent;
+    }
+    true
+}
+
+/// The parent and executable name of process `pid`, or none when it cannot be read.
+#[must_use]
+pub fn process(pid: u32) -> Option<Process> {
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
+        let (head, tail) = stat.rsplit_once(')')?;
+        return Some(Process {
+            parent: tail.split_whitespace().nth(1)?.parse().ok()?,
+            name: head.split_once('(')?.1.to_owned(),
+        });
+    }
+    let output = Command::new("ps")
+        .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (parent, command) = text.trim().split_once(char::is_whitespace)?;
+    Some(Process {
+        parent: parent.parse().ok()?,
+        name: Path::new(command.trim())
+            .file_name()?
+            .to_string_lossy()
+            .into_owned(),
+    })
 }
 
 /// The terminal of the interactive Claude session that parked the job in `job_dir`.
@@ -190,12 +268,16 @@ pub fn process_env(pid: u32) -> HashMap<String, String> {
 
 /// Labels the hook's terminal with the session `payload` names, when it names one the
 /// terminal does not carry yet, or on every `SessionStart`.  Failures are silent.
+///
+/// The terminal belongs to its foreground agent: an agent that one started inherits the
+/// terminal's environment, and its hooks, found through `process_of`, label nothing.
 pub fn update(
     provider: Provider,
     payload: &[u8],
     runtime: &Runtime,
     var: impl Fn(&str) -> Option<String>,
     env_of: impl Fn(u32) -> HashMap<String, String>,
+    process_of: impl Fn(u32) -> Option<Process>,
 ) {
     let Ok(payload) = serde_json::from_slice::<Value>(payload) else {
         return;
@@ -203,6 +285,7 @@ pub fn update(
     let Some(session) = Session::read(provider, &payload, &var) else {
         return;
     };
+    let parked = parked(provider, &var);
     let Some(target) = terminal(provider, &var, env_of) else {
         return;
     };
@@ -210,24 +293,46 @@ pub fn update(
     if !session.start && fs::read_to_string(&record).is_ok_and(|last| last == session.id) {
         return;
     }
-    if send(&target, &request(&target.terminal, &session, provider)).is_ok() {
+    if !parked
+        && foreground(&target)
+            .is_some_and(|agent| !runs_under(&agent, std::process::id(), &process_of))
+    {
+        return;
+    }
+    if call(&target, &request(&target.terminal, &session, provider)).is_ok() {
         let _ = remember(runtime, &record, &session.id);
     }
 }
 
-fn send(target: &Terminal, line: &str) -> io::Result<()> {
+/// The process in the foreground of `target`, or none when hc does not say.
+fn foreground(target: &Terminal) -> Option<Foreground> {
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "terminal.get",
+        "params": {"terminal": target.terminal},
+    });
+    let result = call(target, &format!("{request}\n")).ok()?;
+    let foreground = result.get("foreground")?;
+    Some(Foreground {
+        pid: u32::try_from(foreground.get("pid")?.as_u64()?).ok()?,
+        name: foreground.get("name")?.as_str()?.to_owned(),
+    })
+}
+
+/// Sends the request `line` to the core of `target` and returns its result.
+fn call(target: &Terminal, line: &str) -> io::Result<Value> {
     let mut stream = UnixStream::connect(&target.socket)?;
     stream.set_read_timeout(Some(LABEL_TIMEOUT))?;
     stream.set_write_timeout(Some(LABEL_TIMEOUT))?;
     stream.write_all(line.as_bytes())?;
     let mut reply = String::new();
     BufReader::new(stream).read_line(&mut reply)?;
-    let reply: Value = serde_json::from_str(&reply)?;
-    if reply.get("result").is_some() {
-        Ok(())
-    } else {
-        Err(io::Error::other("hc refused the labels"))
-    }
+    let mut reply: Value = serde_json::from_str(&reply)?;
+    reply
+        .get_mut("result")
+        .map(Value::take)
+        .ok_or_else(|| io::Error::other("hc refused the request"))
 }
 
 fn remember(runtime: &Runtime, record: &Path, session: &str) -> io::Result<()> {
@@ -240,16 +345,57 @@ fn remember(runtime: &Runtime, record: &Path, session: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Session, Terminal, request, terminal, update};
+    use super::{
+        Foreground, Process, Session, Terminal, process, request, runs_under, terminal, update,
+    };
     use crate::hook::model::Provider;
     use crate::runtime::Runtime;
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::Path;
+    use std::thread::JoinHandle;
 
     fn no_env(_: u32) -> HashMap<String, String> {
         HashMap::new()
+    }
+
+    fn no_process(_: u32) -> Option<Process> {
+        None
+    }
+
+    /// An hc core at `socket` that answers `connections` requests, reporting `foreground`
+    /// for `terminal.get`, and returns the requests it received.
+    fn hc_core(socket: &Path, connections: usize, foreground: Value) -> JoinHandle<Vec<Value>> {
+        let listener = UnixListener::bind(socket).unwrap();
+        std::thread::spawn(move || {
+            let mut received = Vec::new();
+            for stream in listener.incoming().take(connections) {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request = serde_json::from_str::<Value>(&line).unwrap();
+                let result = if request["method"] == "terminal.get" {
+                    json!({"foreground": foreground})
+                } else {
+                    json!({})
+                };
+                let reply = json!({"jsonrpc": "2.0", "id": 1, "result": result});
+                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+                received.push(request);
+            }
+            received
+        })
+    }
+
+    fn hc_vars(socket: &Path) -> impl Fn(&str) -> Option<String> {
+        let socket = socket.to_string_lossy().into_owned();
+        move |name: &str| match name {
+            "HC_TERMINAL_SOCKET" => Some(socket.clone()),
+            "HC_TERMINAL_ID" => Some("t2".to_owned()),
+            _ => None,
+        }
     }
 
     fn start() -> Value {
@@ -359,30 +505,46 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_belongs_to_the_nearest_agent_named_like_the_foreground() {
+        let foreground = Foreground {
+            pid: 10,
+            name: "claude".into(),
+        };
+        let tree = |pid: u32| {
+            let (parent, name) = match pid {
+                100 => (50, "limen-io"),
+                50 => (10, "sh"),
+                200 => (150, "claude"),
+                150 => (140, "zsh"),
+                140 => (10, "claude"),
+                400 => (1, "launchd-child"),
+                _ => return None,
+            };
+            Some(Process {
+                parent,
+                name: name.into(),
+            })
+        };
+        assert!(runs_under(&foreground, 100, tree));
+        assert!(!runs_under(&foreground, 200, tree));
+        assert!(runs_under(&foreground, 300, tree));
+        assert!(runs_under(&foreground, 400, tree));
+    }
+
+    #[test]
+    fn reads_this_process_s_parent_and_name() {
+        let this = process(std::process::id()).unwrap();
+        assert_eq!(this.parent, std::os::unix::process::parent_id());
+        assert!(!this.name.is_empty() && !this.name.contains('/'));
+    }
+
+    #[test]
     fn labels_a_new_session_once_and_every_session_start() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("hc.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let own = json!({"pid": std::process::id(), "name": "claude"});
+        let core = hc_core(&socket, 6, own);
         let runtime = Runtime::at(dir.path().join("limen"));
-        let server = std::thread::spawn(move || {
-            let mut received = Vec::new();
-            for stream in listener.incoming().take(3) {
-                let mut stream = stream.unwrap();
-                let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line).unwrap();
-                received.push(serde_json::from_str::<Value>(&line).unwrap());
-                stream
-                    .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n")
-                    .unwrap();
-            }
-            received
-        });
-        let socket = socket.to_string_lossy().into_owned();
-        let var = |name: &str| match name {
-            "HC_TERMINAL_SOCKET" => Some(socket.clone()),
-            "HC_TERMINAL_ID" => Some("t2".to_owned()),
-            _ => None,
-        };
         let event = |name: &str, id: &str| {
             json!({"hook_event_name": name, "session_id": id})
                 .to_string()
@@ -395,14 +557,62 @@ mod tests {
             event("PreToolUse", "abc-123"),
             event("Stop", "def-456"),
         ] {
-            update(Provider::Claude, &payload, &runtime, var, no_env);
+            update(
+                Provider::Claude,
+                &payload,
+                &runtime,
+                hc_vars(&socket),
+                no_env,
+                no_process,
+            );
         }
-        let ids: Vec<_> = server
+        let ids: Vec<_> = core
             .join()
             .unwrap()
             .iter()
+            .filter(|request| request["method"] == "terminal.label")
             .map(|request| request["params"]["labels"]["session.id"].clone())
             .collect();
         assert_eq!(ids, ["abc-123", "abc-123", "def-456"]);
+    }
+
+    #[test]
+    fn an_agent_the_terminal_s_agent_started_labels_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("hc.sock");
+        let core = hc_core(&socket, 2, json!({"pid": 4_000_000, "name": "claude"}));
+        let runtime = Runtime::at(dir.path().join("limen"));
+        let hook = std::process::id();
+        let nested = move |pid: u32| match pid {
+            pid if pid == hook => Some(Process {
+                parent: 3_000_000,
+                name: "limen-io".into(),
+            }),
+            3_000_000 => Some(Process {
+                parent: 4_000_000,
+                name: "claude".into(),
+            }),
+            _ => None,
+        };
+        update(
+            Provider::Claude,
+            &start().to_string().into_bytes(),
+            &runtime,
+            hc_vars(&socket),
+            no_env,
+            nested,
+        );
+        let mut done = UnixStream::connect(&socket).unwrap();
+        done.write_all(b"{\"method\":\"done\"}\n").unwrap();
+        let mut reply = String::new();
+        BufReader::new(done).read_line(&mut reply).unwrap();
+        let methods: Vec<_> = core
+            .join()
+            .unwrap()
+            .iter()
+            .map(|request| request["method"].clone())
+            .collect();
+        assert_eq!(methods, ["terminal.get", "done"]);
+        assert!(!runtime.labels().exists());
     }
 }
