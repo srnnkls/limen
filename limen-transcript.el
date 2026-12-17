@@ -191,6 +191,97 @@ found when the model is nowhere in the file."
                while (and size (< bytes size))
                finally return best))))
 
+;;; The prompts
+
+(defun limen-transcript--text (content key)
+  "Return the text CONTENT holds, a string or a vector of blocks.
+A block's text is its KEY field; blocks without one hold none."
+  (if (stringp content)
+      content
+    (when-let* (((vectorp content))
+                (texts (delq nil (mapcar (lambda (block)
+                                           (let ((text (alist-get key block)))
+                                             (and (stringp text) text)))
+                                         content))))
+      (string-join texts "\n"))))
+
+(defun limen-transcript-claude-prompt (record)
+  "Return the prompt Claude RECORD holds when it is a user prompt, or nil.
+Tool results, Claude's own notes, compaction summaries and the prompts
+of subagents are user records too, and hold none."
+  (let ((message (alist-get 'message record)))
+    (when (and (equal (alist-get 'type record) "user")
+               (equal (alist-get 'role message) "user")
+               (not (alist-get 'isMeta record))
+               (not (alist-get 'isCompactSummary record))
+               (not (alist-get 'isSidechain record))
+               (not (alist-get 'toolUseResult record)))
+      (let ((content (alist-get 'content message)))
+        (unless (and (vectorp content)
+                     (seq-some (lambda (block)
+                                 (equal (alist-get 'type block) "tool_result"))
+                               content))
+          (limen-transcript--text content 'text))))))
+
+(defun limen-transcript--codex-user-items (payload)
+  "Return the content items of Codex message PAYLOAD the user wrote.
+Codex marks each item's provenance in metadata kept beside the content;
+instructions and environment context it adds itself carry another."
+  (let ((metadata (alist-get 'content_item_metadata
+                             (alist-get 'internal_chat_message_metadata_passthrough
+                                        payload))))
+    (when (vectorp metadata)
+      (vconcat (delq nil (seq-mapn (lambda (item meta)
+                                     (and (equal (alist-get 'type (alist-get 'provenance meta))
+                                                 "user")
+                                          item))
+                                   (alist-get 'content payload) metadata))))))
+
+(defun limen-transcript-codex-prompt (record)
+  "Return the prompt Codex RECORD holds when it is a user prompt, or nil.
+Codex once wrote each prompt as a `user_message' event and now writes it
+as a user message whose items carry user provenance; tool output and
+the context Codex adds hold none."
+  (let ((payload (alist-get 'payload record)))
+    (pcase (list (alist-get 'type record) (alist-get 'type payload))
+      (`("event_msg" "user_message")
+       (limen-transcript--text (alist-get 'message payload) 'text))
+      (`("response_item" "message")
+       (when (equal (alist-get 'role payload) "user")
+         (limen-transcript--text (limen-transcript--codex-user-items payload)
+                                 'text))))))
+
+(defun limen-transcript-pi-prompt (record)
+  "Return the prompt Pi RECORD holds when it is a user prompt, or nil.
+Oh My Pi writes the same records.  Tool results and the messages an
+extension adds hold none."
+  (let ((message (alist-get 'message record)))
+    (when (and (equal (alist-get 'type record) "message")
+               (equal (alist-get 'role message) "user"))
+      (limen-transcript--text (alist-get 'content message) 'text))))
+
+(defcustom limen-transcript-prompt-readers
+  '((claude . limen-transcript-claude-prompt)
+    (codex . limen-transcript-codex-prompt)
+    (pi . limen-transcript-pi-prompt)
+    (omp . limen-transcript-pi-prompt))
+  "What reads a user prompt out of a transcript record, keyed by its writer.
+Each function takes one parsed record and answers with the prompt text,
+or nil when the record is no prompt a user, or a terminal, gave."
+  :type '(alist :key-type symbol :value-type function)
+  :group 'limen-transcript)
+
+(defun limen-transcript-prompt (line &optional provider)
+  "Return the user prompt transcript LINE of PROVIDER records, or nil.
+Without PROVIDER every reader is tried; the harnesses' records differ
+in kind, so at most one reads a line."
+  (when-let* ((record (limen-transcript-record line)))
+    (seq-some (lambda (entry) (funcall (cdr entry) record))
+              (if provider
+                  (seq-filter (lambda (entry) (eq (car entry) provider))
+                              limen-transcript-prompt-readers)
+                limen-transcript-prompt-readers))))
+
 ;;; The effort
 
 (defun limen-transcript-claude-effort (text)

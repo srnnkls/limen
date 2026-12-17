@@ -64,6 +64,8 @@
 (declare-function scholia-db-send-session-id "ext:scholia-db" (send))
 (declare-function scholia-db-send-id "ext:scholia-db" (send))
 (declare-function scholia-db-send-agent "ext:scholia-db" (send))
+(declare-function scholia-db-send-transcript "ext:scholia-db" (send))
+(declare-function scholia-db-annotation-text "ext:scholia-db" (annotation))
 (declare-function scholia-db-add-send-batch "ext:scholia-db" (session-file ids send))
 (declare-function scholia-db-add-reply-with-send "ext:scholia-db"
                   (session-file file reply send))
@@ -95,6 +97,12 @@
   "How a transcript narrowed to a thread is shown, as a `display-buffer' action.
 Nil leaves the choice to `display-buffer' and its user options."
   :type 'sexp
+  :group 'limen-review)
+
+(defcustom limen-review-rg-program "rg"
+  "The ripgrep program a receiver's transcript is searched with.
+Without it, typed turns are never confirmed delivered."
+  :type 'string
   :group 'limen-review)
 
 ;;; Domain
@@ -138,16 +146,26 @@ it writes, PROVIDER the harness name its records are classified by."
   (transcript nil :read-only t)
   (provider nil :read-only t))
 
-(cl-defstruct (limen-review-delivery (:constructor limen-review--make-delivery))
+(cl-defstruct (limen-review-delivery
+               (:constructor limen-review--make-delivery
+                             (&key session turn text send-id session-id
+                                   transcript agent
+                                   &aux (header (limen-review--header turn text))
+                                   (needle (limen-review--json-escape header)))))
   "A typing or typed turn awaiting its header in a receiver's transcript.
 SESSION is the scholia session and TURN the turn id, SEND-ID the send
-the scan confirms, NEEDLE the header as the transcript encodes it, and
-TRANSCRIPT the file the typing mark names."
+the scan confirms and SESSION-ID the receiver session it was typed to.
+HEADER is the turn's header, made from its TEXT, and NEEDLE the header
+as the transcript encodes it.  TRANSCRIPT is the file the typing mark
+names and AGENT the herdr agent the turn was typed to."
   (session nil :read-only t)
   (turn nil :read-only t)
   (send-id nil :read-only t)
+  (session-id nil :read-only t)
+  (header nil :read-only t)
   (needle nil :read-only t)
-  (transcript nil :read-only t))
+  (transcript nil :read-only t)
+  (agent nil :read-only t))
 
 (cl-defstruct (limen-review-queued (:constructor limen-review--make-queued))
   "A turn written with a queued send and not yet typed.
@@ -177,8 +195,10 @@ during the prompt, which suppresses ingesting its `Stop'."
 (cl-defstruct (limen-review-scan (:constructor limen-review--make-scan))
   "The transcript scan state of one receiver session.
 PROCESS is the scan in flight, or nil, and SIZE and MTIME the
-transcript's size and modification time when the last scan began."
-  process size mtime)
+transcript's size and modification time when the last scan began.
+AGAIN is the `limen-review-receiver' to scan once more after the scan
+in flight, asked for while it ran."
+  process size mtime again)
 
 ;;; Runtime state
 
@@ -199,6 +219,9 @@ derived.")
 
 (defvar limen-review--deliveries (make-hash-table :test #'equal)
   "Delivery index from receiver session id to `limen-review-delivery' lists.")
+
+(defvar limen-review--indexed nil
+  "Non-nil once every scholia session's sends went into the delivery index.")
 
 (defvar limen-review--scans (make-hash-table :test #'equal)
   "Scan state from receiver session id to its `limen-review-scan'.")
@@ -655,21 +678,51 @@ sends the furthest along counts."
   "Return TURN's status in scholia SESSION for scholia to draw, or nil.
 This is the value of `scholia-thread-status-function' while
 `limen-review-mode' is on; the status is towards every receiver, the
-thread read from SESSION's store only for a user turn that was sent."
-  (and (scholia-db-annotation-sends turn)
-       (not (limen-review--agent-turn-p turn))
-       (limen-review-turn-status
-        turn nil (limen-review--later-turns
-                  session (scholia-db-annotation-id turn)))))
+thread read from SESSION's store only for a user turn that was sent.  A
+receiver awaiting the turn has its transcript scanned again when it
+changed since the last scan (FR-8)."
+  (when (and (scholia-db-annotation-sends turn)
+             (not (limen-review--agent-turn-p turn)))
+    (dolist (send (scholia-db-annotation-sends turn))
+      (when-let* (((memq (limen-review-send-state send) '(typing typed)))
+                  (receiver (scholia-db-send-session-id send)))
+        (limen-review--rescan receiver)))
+    (limen-review-turn-status
+     turn nil (limen-review--later-turns
+               session (scholia-db-annotation-id turn)))))
 
 ;;; Payload
+
+(defun limen-review--header (turn-id text)
+  "Return the header of turn TURN-ID carrying TEXT.
+It is `[TURN-ID] ' and the first non-blank line of TEXT, the first line
+of the turn's reference and so of every payload typing it (AD-1)."
+  (string-trim-right
+   (format "[%s] %s" turn-id
+           (car (split-string (string-trim (or text "")) "\n")))))
+
+(defun limen-review--json-escape (text)
+  "Return TEXT as a JSON string holds it, without the quotes.
+Only `\"', `\\' and control characters are escaped, as every harness
+escapes them in its transcript; everything else stays raw (TR-4)."
+  (mapconcat (lambda (char)
+               (pcase char
+                 (?\" "\\\"")
+                 (?\\ "\\\\")
+                 (?\b "\\b")
+                 (?\f "\\f")
+                 (?\n "\\n")
+                 (?\r "\\r")
+                 (?\t "\\t")
+                 ((pred (> #x20)) (format "\\u%04x" char))
+                 (_ (string char))))
+             text ""))
 
 (defun limen-review-needle (turn-id text)
   "Return the transcript needle of turn TURN-ID carrying TEXT.
 It is `[TURN-ID] ' and the first non-blank line of TEXT, raw UTF-8 with
 only `\"', `\\' and control characters escaped as JSON escapes them."
-  (ignore turn-id text)
-  (error "Not implemented"))
+  (limen-review--json-escape (limen-review--header turn-id text)))
 
 (defun limen-review--first-delivery-p (thread receiver &optional send-id)
   "Return non-nil when no turn of THREAD was sent to RECEIVER yet.
@@ -888,9 +941,10 @@ prompt the request began carries one thread."
 AGENT is a `limen-review-agent' and RECEIVER the
 `limen-review-receiver' of its pane.  The payload is rendered against
 RECEIVER, the typing mark naming its session id and transcript is
-written, and only then is the asynchronous request sent to AGENT's
-server (AD-3, AD-23).  Nothing is typed for a send the store no longer
-holds queued.  Return non-nil when the request was sent."
+written and the turn joins the delivery index, and only then is the
+asynchronous request sent to AGENT's server (AD-3, AD-23).  Nothing is
+typed for a send the store no longer holds queued.  Return non-nil when
+the request was sent."
   (pcase-let* (((cl-struct limen-review-queued session file turn send-id
                            (agent name))
                 queued)
@@ -903,11 +957,14 @@ holds queued.  Return non-nil when the request was sent."
       (let ((text (limen-review-payload session file thread
                                         (limen-review--turn-in thread turn)
                                         receiver send-id)))
-        (when (scholia-db-update-send
-               session-file turn send-id
-               :typing (limen-review--timestamp) :agent name
-               :session-id (limen-review-receiver-session-id receiver)
-               :transcript (limen-review-receiver-transcript receiver))
+        (when-let* ((marked (scholia-db-update-send
+                             session-file turn send-id
+                             :typing (limen-review--timestamp) :agent name
+                             :session-id (limen-review-receiver-session-id receiver)
+                             :transcript (limen-review-receiver-transcript receiver))))
+          (when-let* ((delivery (limen-review--awaiting
+                                 session (limen-review--turn-in thread turn) marked)))
+            (limen-review--index-add delivery))
           (puthash name 'typing limen-review--busy)
           (let ((herdr-socket-path (limen-review-agent-server agent)))
             (herdr-request-async
@@ -935,39 +992,65 @@ it; it is never typed again on its own (AD-3)."
            (error-message-string condition))
   (limen-review--settle (limen-review-queued-agent queued) nil))
 
-(defun limen-review--rebuild (session)
-  "Rebuild the typing queue of scholia SESSION from its sends.
-Only a queued send without a typing mark joins the queue, for the
-thread's agent; a send typing, typed or delivered, or one review did
-not make, never does (TR-3).  The agents queued for type where they may."
-  (let ((session-file (scholia-session-file session))
-        (binding (limen-review-binding session))
-        queued)
+(defun limen-review--walk-sends (session function)
+  "Call FUNCTION with every send of scholia SESSION's turns.
+FUNCTION receives the annotated file, the thread's root, the turn and
+the send."
+  (let ((session-file (scholia-session-file session)))
     (dolist (file (scholia-db-files session-file))
       (dolist (thread (limen-review-threads
                        (limen-review--stored-turns session-file file)))
-        (let ((root (car thread)))
-          (dolist (turn thread)
-            (dolist (send (scholia-db-annotation-sends turn))
-              (when-let* (((eq (limen-review-send-state send) 'queued))
-                          (name (or (limen-review-thread-agent root binding)
-                                    (scholia-db-send-agent send))))
-                (push (limen-review--make-queued
-                       :session session :file file
-                       :root (scholia-db-annotation-id root)
-                       :turn (scholia-db-annotation-id turn)
-                       :send-id (scholia-db-send-id send) :agent name)
-                      queued)))))))
+        (dolist (turn thread)
+          (dolist (send (scholia-db-annotation-sends turn))
+            (funcall function file (car thread) turn send)))))))
+
+(defun limen-review--index-session (session)
+  "Rebuild the delivery index entries of scholia SESSION from its sends.
+A review send typing or typed towards a receiver session awaits its
+delivery, a typing one whose request outlived Emacs included (TR-3)."
+  (limen-review--index-drop
+   (lambda (delivery) (equal (limen-review-delivery-session delivery) session)))
+  (limen-review--walk-sends
+   session
+   (lambda (_file _root turn send)
+     (when-let* ((delivery (limen-review--awaiting session turn send)))
+       (limen-review--index-add delivery)))))
+
+(defun limen-review--rebuild (session)
+  "Rebuild the typing queue and delivery index of scholia SESSION.
+Only a queued send without a typing mark joins the queue, for the
+thread's agent; a send typing, typed or delivered, or one review did
+not make, never does (TR-3).  The agents queued for type where they may."
+  (let ((binding (limen-review-binding session))
+        queued)
+    (limen-review--index-session session)
+    (limen-review--walk-sends
+     session
+     (lambda (file root turn send)
+       (when-let* (((eq (limen-review-send-state send) 'queued))
+                   (name (or (limen-review-thread-agent root binding)
+                             (scholia-db-send-agent send))))
+         (push (limen-review--make-queued
+                :session session :file file
+                :root (scholia-db-annotation-id root)
+                :turn (scholia-db-annotation-id turn)
+                :send-id (scholia-db-send-id send) :agent name)
+               queued))))
     (limen-review--queue-all (nreverse queued))))
 
 (defun limen-review--rebuild-current ()
-  "Rebuild the typing queue of the session scholia switched to."
+  "Rebuild the typing queue and index of the session scholia switched to."
   (limen-review--rebuild (scholia-session-default-name)))
 
+(defun limen-review--scholia-loaded-p ()
+  "Return non-nil when scholia's sessions and store can be read."
+  (and (featurep 'scholia-session) (featurep 'scholia-db)))
+
 (defun limen-review--rebuild-all ()
-  "Rebuild the typing queue of every scholia session."
-  (when (and (featurep 'scholia-session) (featurep 'scholia-db))
-    (mapc #'limen-review--rebuild (scholia-session-list))))
+  "Rebuild the typing queue and delivery index of every scholia session."
+  (when (limen-review--scholia-loaded-p)
+    (mapc #'limen-review--rebuild (scholia-session-list))
+    (setq limen-review--indexed t)))
 
 (defun limen-review-resend (session turn)
   "Scan for TURN of SESSION again and type it only when still absent."
@@ -976,28 +1059,192 @@ not make, never does (TR-3).  The agents queued for type where they may."
 
 ;;; Delivery
 
-(defun limen-review--user-prompt-line-p (provider line)
-  "Return non-nil when transcript LINE of PROVIDER is a user prompt record.
-Tool results and other records never count."
-  (ignore provider line)
-  (error "Not implemented"))
+(defun limen-review--awaiting (session turn send)
+  "Return the `limen-review-delivery' TURN's SEND of scholia SESSION awaits.
+A review send typing or typed, and naming its receiver session, awaits
+one; nil comes back for any other send."
+  (when-let* (((memq (limen-review-send-state send) '(typing typed)))
+              (session-id (scholia-db-send-session-id send)))
+    (limen-review--make-delivery
+     :session session :turn (scholia-db-annotation-id turn)
+     :text (scholia-db-annotation-text turn) :send-id (scholia-db-send-id send)
+     :session-id session-id :transcript (scholia-db-send-transcript send)
+     :agent (scholia-db-send-agent send))))
 
-(defun limen-review--scan-due-p (receiver)
-  "Return non-nil when RECEIVER's transcript changed since its last scan."
-  (ignore receiver)
-  (error "Not implemented"))
+(defun limen-review--same-send-p (one other)
+  "Return non-nil when deliveries ONE and OTHER await the same send."
+  (equal (limen-review-delivery-send-id one) (limen-review-delivery-send-id other)))
 
-(defun limen-review-scan (receiver)
-  "Scan RECEIVER's transcript for the headers of its indexed turns.
-The scan runs as a subprocess, at most one per receiver, and marks
-the turns it finds in user prompt records delivered."
-  (ignore receiver)
-  (error "Not implemented"))
+(defun limen-review--index-add (delivery)
+  "Add DELIVERY to the delivery index unless its send waits there already."
+  (let* ((id (limen-review-delivery-session-id delivery))
+         (waiting (gethash id limen-review--deliveries)))
+    (unless (seq-find (apply-partially #'limen-review--same-send-p delivery) waiting)
+      (puthash id (append waiting (list delivery)) limen-review--deliveries))))
+
+(defun limen-review--index-drop (predicate)
+  "Drop every indexed delivery PREDICATE returns non-nil for."
+  (dolist (id (hash-table-keys limen-review--deliveries))
+    (if-let* ((kept (seq-remove predicate (gethash id limen-review--deliveries))))
+        (puthash id kept limen-review--deliveries)
+      (remhash id limen-review--deliveries))))
+
+(defun limen-review--index-all ()
+  "Index the deliveries every scholia session awaits, once scholia is loaded."
+  (when (limen-review--scholia-loaded-p)
+    (mapc #'limen-review--index-session (scholia-session-list))
+    (setq limen-review--indexed t)))
+
+(defun limen-review--deliveries-of (session-id)
+  "Return the deliveries receiver SESSION-ID awaits.
+The index is built from every session's sends first when it never was,
+so once built this is one hash lookup."
+  (unless limen-review--indexed
+    (limen-review--index-all))
+  (gethash session-id limen-review--deliveries))
+
+(defun limen-review--scan-state (session-id)
+  "Return the `limen-review-scan' of receiver SESSION-ID, made when missing."
+  (or (gethash session-id limen-review--scans)
+      (puthash session-id (limen-review--make-scan) limen-review--scans)))
+
+(defun limen-review--scan-due-p (session-id transcript)
+  "Return non-nil when TRANSCRIPT changed since receiver SESSION-ID's last scan.
+A size or modification time other than when the last scan began counts,
+and so does a receiver never scanned; an unreadable TRANSCRIPT never
+does (AD-21)."
+  (when-let* ((attributes (and (stringp transcript) (file-attributes transcript))))
+    (let ((scan (gethash session-id limen-review--scans)))
+      (or (null scan)
+          (not (eql (limen-review-scan-size scan) (file-attribute-size attributes)))
+          (not (and (limen-review-scan-mtime scan)
+                    (time-equal-p (limen-review-scan-mtime scan)
+                                  (file-attribute-modification-time attributes))))))))
+
+(defun limen-review--matched-record (line)
+  "Return the record of LINE, as rg prints a matching line with its number."
+  (if (string-match "\\`[0-9]+:" line)
+      (substring line (match-end 0))
+    line))
+
+(defun limen-review--found (deliveries lines provider)
+  "Return the DELIVERIES whose header a user prompt among LINES holds.
+LINES are the transcript lines the scan matched and PROVIDER the harness
+that wrote them; only its user prompt records count (AD-19, AD-24)."
+  (let ((prompts (delq nil (mapcar (lambda (line)
+                                     (limen-transcript-prompt
+                                      (limen-review--matched-record line) provider))
+                                   lines))))
+    (seq-filter (lambda (delivery)
+                  (let ((header (limen-review-delivery-header delivery)))
+                    (seq-some (apply-partially #'string-search header) prompts)))
+                deliveries)))
 
 (defun limen-review--mark-delivered (deliveries)
   "Record DELIVERIES delivered and drop them from the index."
-  (ignore deliveries)
-  (error "Not implemented"))
+  (let ((at (limen-review--timestamp)))
+    (dolist (delivery deliveries)
+      (scholia-db-update-send
+       (scholia-session-file (limen-review-delivery-session delivery))
+       (limen-review-delivery-turn delivery)
+       (limen-review-delivery-send-id delivery)
+       :delivered at)))
+  (limen-review--index-drop
+   (lambda (delivery)
+     (seq-find (apply-partially #'limen-review--same-send-p delivery) deliveries))))
+
+(defun limen-review--scan-finished (scan receiver deliveries process)
+  "Mark what the ended scan PROCESS found of DELIVERIES delivered.
+SCAN is RECEIVER's scan state; a scan asked for meanwhile runs next.
+Only an exit with matches reads the output: none means no match, and
+any other exit leaves the turns waiting."
+  (let ((output (process-buffer process)))
+    (unwind-protect
+        (when (and (eq (process-status process) 'exit)
+                   (zerop (process-exit-status process)))
+          (with-demoted-errors "Cannot confirm review turns: %S"
+            (limen-review--mark-delivered
+             (limen-review--found deliveries
+                                  (with-current-buffer output
+                                    (split-string (buffer-string) "\n" t))
+                                  (limen-review-receiver-provider receiver)))))
+      (kill-buffer output)
+      (setf (limen-review-scan-process scan) nil)))
+  (when-let* ((again (limen-review-scan-again scan)))
+    (setf (limen-review-scan-again scan) nil)
+    (limen-review-scan again)))
+
+(defun limen-review--start-scan (scan receiver transcript deliveries)
+  "Search TRANSCRIPT for the needles of DELIVERIES and return the process.
+SCAN is RECEIVER's scan state, which records the process and the
+transcript's size and modification time now.  rg prints every whole
+line holding a needle; the sentinel classifies them."
+  (let* ((attributes (file-attributes transcript))
+         (process (make-process
+                   :name "limen-review-scan"
+                   :buffer (generate-new-buffer " *limen-review-scan*")
+                   :command (list limen-review-rg-program "--no-config" "--no-messages"
+                                  "--no-filename" "--color=never" "--text"
+                                  "-n" "-F" "-f" "-" "--" transcript)
+                   :connection-type 'pipe :coding 'utf-8-unix :noquery t
+                   :sentinel (lambda (process _event)
+                               (unless (process-live-p process)
+                                 (limen-review--scan-finished
+                                  scan receiver deliveries process))))))
+    (setf (limen-review-scan-process scan) process
+          (limen-review-scan-size scan) (file-attribute-size attributes)
+          (limen-review-scan-mtime scan) (file-attribute-modification-time attributes))
+    (process-send-string process (mapconcat (lambda (delivery)
+                                              (concat (limen-review-delivery-needle delivery)
+                                                      "\n"))
+                                            deliveries ""))
+    (process-send-eof process)
+    process))
+
+(defun limen-review-scan (receiver)
+  "Scan RECEIVER's transcript for the headers of its indexed turns.
+RECEIVER is a `limen-review-receiver'.  The scan runs as a subprocess,
+at most one per receiver session: asked for while one runs, it runs
+again once that one ends.  The turns it finds in user prompt records
+are marked delivered (FR-8).  Return the process started, or nil."
+  (let* ((id (limen-review-receiver-session-id receiver))
+         (deliveries (gethash id limen-review--deliveries))
+         (transcript (or (limen-review-receiver-transcript receiver)
+                         (seq-some #'limen-review-delivery-transcript deliveries))))
+    (when deliveries
+      (let ((scan (limen-review--scan-state id)))
+        (cond ((process-live-p (limen-review-scan-process scan))
+               (setf (limen-review-scan-again scan) receiver)
+               nil)
+              ((and (stringp transcript) (file-readable-p transcript)
+                    (executable-find limen-review-rg-program))
+               (limen-review--start-scan scan receiver transcript deliveries)))))))
+
+(defun limen-review--scan-receiver (session-id)
+  "Return the receiver to scan for receiver SESSION-ID's indexed turns.
+The receiver map's entry for it names the harness; without one, the
+transcript comes from the typing mark and the harness from the agent
+cache, or stays unknown."
+  (or (seq-find (lambda (receiver)
+                  (equal (limen-review-receiver-session-id receiver) session-id))
+                (hash-table-values limen-review--receivers))
+      (when-let* ((delivery (car (gethash session-id limen-review--deliveries))))
+        (limen-review--make-receiver
+         :session-id session-id
+         :transcript (limen-review-delivery-transcript delivery)
+         :provider (when-let* ((agent (limen-review-agent-named
+                                       (limen-review-delivery-agent delivery)))
+                               (harness (limen-review-agent-harness agent)))
+                     (intern harness))))))
+
+(defun limen-review--rescan (session-id)
+  "Scan receiver SESSION-ID's transcript again when it changed since the last.
+This is the rescan a draw asks for, so it costs a stat at most (AD-21)."
+  (when-let* (((gethash session-id limen-review--deliveries))
+              (receiver (limen-review--scan-receiver session-id))
+              ((limen-review--scan-due-p session-id
+                                         (limen-review-receiver-transcript receiver))))
+    (limen-review-scan receiver)))
 
 ;;; Ingest
 
@@ -1036,18 +1283,22 @@ RECEIVER did not open; adding is idempotent per session and prompt."
 (defun limen-review--on-event (provider payload _session _context)
   "Handle PROVIDER's hook PAYLOAD for the review feature.
 `SessionStart', `UserPromptSubmit' and `Stop' record the session they
-name as the latest receiver of their pane, and a `SessionStart' lets the
-pane's agent type a turn that waited for a receiver; other events
-return at once."
+name as the latest receiver of their pane.  A `SessionStart' lets the
+pane's agent type a turn that waited for a receiver; a `UserPromptSubmit'
+or `Stop' of a receiver awaiting deliveries scans its transcript.  Other
+events return at once (TR-2)."
   (pcase (alist-get 'hook_event_name payload)
-    ((or "SessionStart" "UserPromptSubmit" "Stop")
+    ((and event (or "SessionStart" "UserPromptSubmit" "Stop"))
      (when-let* ((pane (limen-review--string (alist-get 'pane payload)))
                  (server (limen-server-key (alist-get 'server payload)))
                  (receiver (limen-review--event-receiver provider payload)))
        (limen-review--note-receiver server pane receiver)
-       (when-let* (((equal (alist-get 'hook_event_name payload) "SessionStart"))
-                   (name (gethash (cons server pane) limen-review--panes)))
-         (limen-review--drain name)))))
+       (if (equal event "SessionStart")
+           (when-let* ((name (gethash (cons server pane) limen-review--panes)))
+             (limen-review--drain name))
+         (when (limen-review--deliveries-of
+                (limen-review-receiver-session-id receiver))
+           (limen-review-scan receiver))))))
   nil)
 
 ;;; Views
@@ -1094,10 +1345,15 @@ This is the value of `scholia-thread-reply-function'."
   (when (and (boundp 'scholia-review-send-function)
              (eq scholia-review-send-function #'limen-review-send))
     (setq scholia-review-send-function nil))
+  (dolist (scan (hash-table-values limen-review--scans))
+    (when (process-live-p (limen-review-scan-process scan))
+      (delete-process (limen-review-scan-process scan))))
   (dolist (table (list limen-review--agents limen-review--panes
                        limen-review--receivers limen-review--fallbacks
-                       limen-review--queue limen-review--busy))
-    (clrhash table)))
+                       limen-review--queue limen-review--busy
+                       limen-review--deliveries limen-review--scans))
+    (clrhash table))
+  (setq limen-review--indexed nil))
 
 ;;;###autoload
 (define-minor-mode limen-review-mode
