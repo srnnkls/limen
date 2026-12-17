@@ -77,6 +77,14 @@ them in any terminal, launched or adopted.
 | `model_select` | `PostModelSwitch` |
 | `session_shutdown` | `SessionEnd` |
 
+Every event carries the session file from `sessionManager.getSessionFile()` as `transcript_path`,
+left out for a session kept only in memory. The extension mints a `prompt_id` at
+`before_agent_start` and gives it to every event until `agent_settled`, whose `Stop` takes it last.
+`Stop` carries `last_assistant_message`, the text of the last `agent_end`'s final assistant
+message, by Pi's own rule: the last assistant message that holds text or ended normally, its text
+parts joined and trimmed; it is left out when that is empty. Oh My Pi emits no `agent_settled`, so
+under it the extension sends no `Stop`.
+
 Under Pi in a herdr-core terminal, where `HC_TERMINAL_ID` is set, the extension also reports the
 agent's state to the terminal as OSC 7501: `idle` at `session_start`, `working` at
 `before_agent_start`, `done` at `agent_settled`, `blocked` while a UI prompt waits (kind
