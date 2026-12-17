@@ -14,14 +14,24 @@
 ;; agent's hooks say when its conversation has moved - a prompt taken, a
 ;; tool answered, a turn finished - and `limen-memex-live-mode' redraws
 ;; the views of that conversation Emacs is showing.
+;;
+;; Shows a review thread's transcript popup: the conversation of a
+;; receiver session the thread was typed into, narrowed to the prompts
+;; that carried the thread's turns and what the agent did with them.
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'seq)
 (require 'limen)
 (require 'limen-hooks)
 
 (declare-function memex-view-refresh "ext:memex-view" (&optional buffer))
+(declare-function memex-view-session-filtered "ext:memex-view"
+                  (session-id source-path filter &optional display))
+(declare-function memex-api-sessions "ext:memex-api" (callback &rest keys))
+(declare-function memex-entry-call "ext:memex-entry" (entry))
+(declare-function memex-entry-kind "ext:memex-entry" (entry))
 (declare-function herdr--entry-for-target "ext:herdr-agent" (target))
 (defvar memex-view-session-id)
 (defvar memex-view-source-path)
@@ -157,6 +167,124 @@ redraws the views of its agent's conversation once the events pause for
    (t
     (limen-hooks-unsubscribe "memex")
     (limen-memex--cancel-all))))
+
+;;; Thread popup
+
+(cl-defstruct (limen-memex-popup (:constructor limen-memex--make-popup))
+  "A transcript popup narrowed to the prompts of one review thread.
+SESSIONS are the receiver sessions the thread reached, newest first,
+each a cons of its session id and transcript file, and INDEX the one
+shown.  HEADERS are the turn headers a prompt of the thread carries,
+and ACTION the `display-buffer' action the first session is shown
+under."
+  (sessions nil :read-only t)
+  (headers nil :read-only t)
+  (action nil :read-only t)
+  (index 0 :read-only t))
+
+(defvar-local limen-memex--popup nil
+  "The `limen-memex-popup' this filtered transcript shows.")
+(put 'limen-memex--popup 'permanent-local t)
+
+(defun limen-memex--thread-prompt-p (entry headers)
+  "Return non-nil when ENTRY is a person's prompt carrying one of HEADERS."
+  (and (eq (memex-entry-kind entry) 'human)
+       (let ((text (alist-get 'text (memex-entry-call entry))))
+         (and (stringp text)
+              (seq-some (lambda (header) (string-search header text)) headers)))))
+
+(defun limen-memex-thread-filter (headers)
+  "Return a memex record filter keeping the prompts that carry HEADERS.
+HEADERS are turn headers, `[ID] ' and a turn's first line.  The filter
+takes a session's entries and keeps each prompt carrying one of them
+with every entry after it up to the next prompt: the agent's answer and
+its tool calls."
+  (lambda (entries)
+    (let (kept keep)
+      (dolist (entry entries)
+        (when (eq (memex-entry-kind entry) 'human)
+          (setq keep (limen-memex--thread-prompt-p entry headers)))
+        (when keep
+          (push entry kept)))
+      (nreverse kept))))
+
+(defun limen-memex--indexed-source (sessions transcript)
+  "Return the source path of the session among SESSIONS that TRANSCRIPT names.
+SESSIONS are memex's sessions of one session id; without one whose
+source is TRANSCRIPT, the first one's source answers."
+  (alist-get 'source_path
+             (or (seq-find (lambda (session)
+                             (limen--file-equivalent-p
+                              transcript (alist-get 'source_path session)))
+                           sessions)
+                 (car sessions))))
+
+(defun limen-memex--show-popup (popup window)
+  "Show POPUP's session at its index, in WINDOW when it is live.
+Without WINDOW the transcript goes up under POPUP's action.  A session
+memex has not indexed is only reported."
+  (pcase-let ((`(,id . ,transcript) (nth (limen-memex-popup-index popup)
+                                         (limen-memex-popup-sessions popup))))
+    (memex-api-sessions
+     (lambda (sessions)
+       (if-let* ((source (limen-memex--indexed-source sessions transcript)))
+           (memex-view-session-filtered
+            id source (limen-memex-thread-filter (limen-memex-popup-headers popup))
+            (lambda (buffer)
+              (with-current-buffer buffer
+                (setq limen-memex--popup popup)
+                (limen-memex-popup-mode 1))
+              (if (window-live-p window)
+                  (set-window-buffer window buffer)
+                (display-buffer buffer (limen-memex-popup-action popup)))))
+         (message "memex has not indexed session %s yet" id)))
+     :session-id id
+     :errback (lambda (error)
+                (message "memex cannot list session %s: %S" id error)))))
+
+(defun limen-memex-thread-popup (sessions headers &optional action)
+  "Show the newest of SESSIONS narrowed to the prompts carrying HEADERS.
+SESSIONS are a thread's receiver sessions, newest first, each a cons of
+its session id and transcript file, and HEADERS the headers of the
+thread's turns.  The transcript is memex's filtered view of the
+session, shown under the `display-buffer' ACTION; in it
+\\<limen-memex-popup-mode-map>\\[limen-memex-popup-next] steps to the next
+session (FR-16, AD-8)."
+  (unless (progn (require 'memex-view nil t)
+                 (and (fboundp 'memex-view-session-filtered)
+                      (fboundp 'memex-api-sessions)))
+    (user-error "The transcript popup needs memex-view"))
+  (limen-memex--show-popup
+   (limen-memex--make-popup :sessions sessions :headers headers :action action)
+   nil))
+
+(defun limen-memex-popup-next ()
+  "Show the thread popup's next receiver session in this window.
+After the oldest session the newest comes again."
+  (interactive)
+  (let* ((popup (or limen-memex--popup
+                    (user-error "This transcript is no thread popup")))
+         (count (length (limen-memex-popup-sessions popup))))
+    (if (< count 2)
+        (message "The thread reached this session only")
+      (limen-memex--show-popup
+       (limen-memex--make-popup
+        :sessions (limen-memex-popup-sessions popup)
+        :headers (limen-memex-popup-headers popup)
+        :action (limen-memex-popup-action popup)
+        :index (mod (1+ (limen-memex-popup-index popup)) count))
+       (selected-window)))))
+
+(defvar-keymap limen-memex-popup-mode-map
+  :doc "Keymap for `limen-memex-popup-mode'."
+  "]" #'limen-memex-popup-next)
+
+(define-minor-mode limen-memex-popup-mode
+  "Step through the receiver sessions of a thread's transcript popup.
+\\{limen-memex-popup-mode-map}"
+  :lighter nil
+  :keymap limen-memex-popup-mode-map)
+(put 'limen-memex-popup-mode 'permanent-local t)
 
 (provide 'limen-memex)
 ;;; limen-memex.el ends here
