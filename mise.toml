@@ -1,6 +1,7 @@
 [tools]
 rust = { version = "1.100.1", components = "clippy,rustfmt" }
 shellcheck = "0.11.0"
+ripgrep = "16.0.0"
 
 [tasks.test]
 description = "Run the ERT suites and the extension tests"
