@@ -41,6 +41,8 @@
 (declare-function scholia-db-annotation-id "ext:scholia-db" (annotation))
 (declare-function scholia-db-annotation-author-kind "ext:scholia-db" (annotation))
 (declare-function scholia-db-annotation-sends "ext:scholia-db" (annotation))
+(declare-function scholia-db-annotation-review-agent "ext:scholia-db" (annotation))
+(declare-function scholia-db-session-review-agent "ext:scholia-db" (session-file))
 (declare-function scholia-db-send-review-p "ext:scholia-db" (send))
 (declare-function scholia-db-send-typing "ext:scholia-db" (send))
 (declare-function scholia-db-send-typed "ext:scholia-db" (send))
@@ -343,19 +345,18 @@ Nil leaves the turns waiting for NAME queued."
 
 (defun limen-review-binding (session)
   "Return the herdr agent name scholia SESSION is bound to, or nil."
-  (ignore session)
-  (error "Not implemented"))
+  (scholia-db-session-review-agent (scholia-session-file session)))
 
 (defun limen-review-bind (session name)
   "Bind scholia SESSION to the herdr agent called NAME and return NAME."
   (ignore session name)
   (error "Not implemented"))
 
-(defun limen-review-thread-agent (session root)
-  "Return the herdr agent name thread ROOT of SESSION talks to, or nil.
-The root's `:review-agent' overrides SESSION's binding."
-  (ignore session root)
-  (error "Not implemented"))
+(defun limen-review-thread-agent (root binding)
+  "Return the herdr agent name the thread ROOT heads talks to, or nil.
+ROOT's `:review-agent' overrides BINDING, the agent name its session is
+bound to."
+  (or (scholia-db-annotation-review-agent root) binding))
 
 (defun limen-review--hooked-harness-p (kind)
   "Return non-nil when harness KIND answers limen hooks."
