@@ -59,7 +59,7 @@ function createTurn() {
       answer = undefined;
     },
     end(messages) {
-      answer = lastAssistantText(messages) ?? answer;
+      answer = lastAssistantText(messages);
     },
     settle(aborted) {
       const settled = { ...fields(), last_assistant_message: aborted ? undefined : answer };

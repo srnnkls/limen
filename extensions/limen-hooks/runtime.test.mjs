@@ -282,6 +282,24 @@ test("Hooks stop an Oh My Pi turn at its final agent_end, once", async () => {
   assert.equal(stop.last_assistant_message, "Renamed.");
 });
 
+test("Hooks answer with the last agent_end alone, even when it holds no text", async () => {
+  const pi = fakePi();
+  const hooks = fakeSpawn();
+  const context = fakeContext("/sessions/session-7.jsonl");
+  const fire = (event, fields = {}) => pi.handlers.get(event)({ type: event, ...fields }, context);
+
+  await createLimenHooks({ env: { LIMEN_PROVIDER: "pi" }, spawn: hooks.spawn })(pi);
+  await fire("before_agent_start", { prompt: "[d4] check it" });
+  await fire("agent_end", { messages: [assistant("stop", { type: "text", text: "Earlier." })] });
+  await fire("agent_end", { messages: [assistant("error", { type: "toolCall", id: "call-3" })] });
+  await fire("agent_settled", { aborted: false });
+  await waitFor(() => hooks.calls.length === 2 && hooks.calls.every(({ payload }) => payload));
+
+  const [, stop] = hooks.calls.map(({ payload }) => payload);
+  assert.equal(stop.hook_event_name, "Stop");
+  assert.equal("last_assistant_message" in stop, false);
+});
+
 test("Hooks stop an aborted turn without its partial answer", async () => {
   for (const provider of ["pi", "omp"]) {
     const pi = fakePi();
