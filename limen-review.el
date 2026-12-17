@@ -143,7 +143,9 @@ one an agent turn follows.")
   "The states a review send records, in the order it reaches them.
 A send holds the plist field of each state it reached and never loses
 one, so its state is the last of these it holds; `unconfirmed' is read
-from the store and the last scan, never recorded.")
+from the store and the last scan, never recorded.  A queued send whose
+turn reached its agent through another send records `:dropped' instead
+and reads `dropped'.")
 
 (defconst limen-review-binding-key "review-agent"
   "Session-table key holding the herdr agent name a session is bound to.")
@@ -263,7 +265,8 @@ A typing mark without one, after an errback or a restart, is unconfirmed.")
 
 (defvar limen-review--busy (make-hash-table :test #'equal)
   "Agents that may not be typed to now, from herdr agent name to a state.
-`typing' holds while a typing request is in flight, `ready' once the
+`scanning' holds while a resend's receivers are scanned before typing,
+`typing' while a typing request is in flight, `ready' once the
 agent turned idle or done meanwhile, and `typed' after the request
 until the agent turns idle or done again, so each prompt carries one
 thread.")
@@ -661,8 +664,10 @@ The turns follow in the order `scholia-thread-walk' visits them."
 
 (defun limen-review-send-state (send)
   "Return the last of `limen-review-send-states' SEND reached.
-A send review did not queue returns `legacy'."
+A send review did not queue returns `legacy', and a dropped one
+`dropped'."
   (cond ((not (scholia-db-send-review-p send)) 'legacy)
+        ((plist-get send :dropped) 'dropped)
         ((scholia-db-send-delivered send) 'delivered)
         ((scholia-db-send-typed send) 'typed)
         ((scholia-db-send-typing send) 'typing)
@@ -714,11 +719,13 @@ the turns following TURN in its thread; an agent turn among them makes
 TURN `answered'.  A delivered turn the running prompt of its receiver
 session carries is `working' while the agent cache holds its agent
 working.  Nil comes back for an agent's turn and for a turn with no send
-to RECEIVER; a legacy send reads as delivered, and of several sends the
-furthest along counts."
+to RECEIVER; a legacy send reads as delivered, a dropped one not at all,
+and of several sends the furthest along counts."
   (unless (limen-review--agent-turn-p turn)
     (when-let* ((sends (seq-filter (lambda (send)
-                                     (limen-review--send-to-p send receiver))
+                                     (and (limen-review--send-to-p send receiver)
+                                          (not (eq (limen-review-send-state send)
+                                                   'dropped))))
                                    (scholia-db-annotation-sends turn)))
                 (statuses (mapcar #'limen-review--send-status sends)))
       (cond ((seq-some #'limen-review--agent-turn-p later) 'answered)
@@ -982,11 +989,12 @@ is no longer queued in the store is passed over."
 
 (defun limen-review--turned-ready (name)
   "Let agent NAME, which just turned idle or done, type its next turn.
-A typing request still in flight lets it type once the request ends."
+A typing request still in flight lets it type once the request ends,
+and a resend's scan before typing once that scan ends."
   (when (limen-review--ready-p (limen-review-agent-named name))
     (pcase (gethash name limen-review--busy)
       ('typing (puthash name 'ready limen-review--busy))
-      ('ready nil)
+      ((or 'ready 'scanning) nil)
       (_ (remhash name limen-review--busy)
          (limen-review--drain name)))))
 
@@ -1013,15 +1021,19 @@ prompt the request began carries one thread."
     (seq-find (lambda (send) (equal (scholia-db-send-id send) send-id))
               (scholia-db-annotation-sends turn))))
 
-(defun limen-review--type (queued agent receiver)
+(defun limen-review--type (queued agent receiver &optional scanned)
   "Type QUEUED into AGENT, marked typing towards RECEIVER first.
 AGENT is a `limen-review-agent' and RECEIVER the
 `limen-review-receiver' of its pane.  The payload is rendered against
 RECEIVER, the typing mark naming its session id and transcript is
 written and the turn joins the delivery index, and only then is the
 asynchronous request sent to AGENT's server (AD-3, AD-23).  Nothing is
-typed for a send the store no longer holds queued.  Return non-nil when
-the request was sent."
+typed for a send the store no longer holds queued, and a send whose
+turn another send to AGENT delivered is dropped.  A resend, whose turn
+holds another send to AGENT typing or typed, first has those sends'
+receivers scanned again with AGENT held busy, and types only when
+called back with SCANNED non-nil (FR-9).  Return non-nil when the
+request was sent."
   (pcase-let* (((cl-struct limen-review-queued session file turn send-id
                            (agent name))
                 queued)
@@ -1029,31 +1041,58 @@ the request was sent."
                (thread (seq-find (lambda (thread) (limen-review--turn-in thread turn))
                                  (limen-review-threads
                                   (limen-review--stored-turns session-file file))))
-               (send (limen-review--stored-send thread turn send-id)))
-    (when (and send (eq (limen-review-send-state send) 'queued))
-      (let ((text (limen-review-payload session file thread
-                                        (limen-review--turn-in thread turn)
-                                        receiver send-id)))
-        (when-let* ((marked (scholia-db-update-send
-                             session-file turn send-id
-                             :typing (limen-review--timestamp) :agent name
-                             :session-id (limen-review-receiver-session-id receiver)
-                             :transcript (limen-review-receiver-transcript receiver))))
-          (when-let* ((delivery (limen-review--awaiting
-                                 session file (car thread)
-                                 (limen-review--turn-in thread turn) marked)))
-            (limen-review--index-add delivery))
-          (puthash name 'typing limen-review--busy)
-          (puthash send-id t limen-review--typing)
-          (limen-review--redraw-threads (list (limen-review--queued-thread queued)))
-          (let ((herdr-socket-path (limen-review-agent-server agent)))
-            (herdr-request-async
-             "terminal.send"
-             `((terminal . ,(limen-review-agent-terminal agent)) (text . ,text))
-             (lambda (_result) (limen-review--typed queued))
-             (lambda (condition) (limen-review--type-failed queued condition))
-             limen-review--typing-timeout))
-          t)))))
+               (send (limen-review--stored-send thread turn send-id))
+               (states (mapcar #'limen-review-send-state
+                               (seq-remove (lambda (other)
+                                             (equal (scholia-db-send-id other) send-id))
+                                           (limen-review--agent-sends
+                                            (limen-review--turn-in thread turn) name)))))
+    (cond ((not (and send (eq (limen-review-send-state send) 'queued))) nil)
+          ((memq 'delivered states)
+           (scholia-db-update-send session-file turn send-id
+                                   :dropped (limen-review--timestamp))
+           nil)
+          ((and (not scanned) (or (memq 'typing states) (memq 'typed states)))
+           (puthash name 'scanning limen-review--busy)
+           (limen-review--scan-sent (limen-review--turn-in thread turn) name
+                                    (lambda () (limen-review--scanned queued agent receiver)))
+           nil)
+          (t
+           (let ((text (limen-review-payload session file thread
+                                             (limen-review--turn-in thread turn)
+                                             receiver send-id)))
+             (when-let* ((marked (scholia-db-update-send
+                                  session-file turn send-id
+                                  :typing (limen-review--timestamp) :agent name
+                                  :session-id (limen-review-receiver-session-id receiver)
+                                  :transcript (limen-review-receiver-transcript receiver))))
+               (when-let* ((delivery (limen-review--awaiting
+                                      session file (car thread)
+                                      (limen-review--turn-in thread turn) marked)))
+                 (limen-review--index-add delivery))
+               (puthash name 'typing limen-review--busy)
+               (puthash send-id t limen-review--typing)
+               (limen-review--redraw-threads
+                (list (limen-review--queued-thread queued)))
+               (let ((herdr-socket-path (limen-review-agent-server agent)))
+                 (herdr-request-async
+                  "terminal.send"
+                  `((terminal . ,(limen-review-agent-terminal agent)) (text . ,text))
+                  (lambda (_result) (limen-review--typed queued))
+                  (lambda (condition) (limen-review--type-failed queued condition))
+                  limen-review--typing-timeout))
+               t))))))
+
+(defun limen-review--scanned (queued agent receiver)
+  "Type the resend QUEUED into AGENT towards RECEIVER once its scan ended.
+Nothing is typed when the scan found its turn delivered, or when AGENT
+is no longer held for the scan; the agent's next turn types otherwise."
+  (let ((name (limen-review-queued-agent queued)))
+    (when (eq (gethash name limen-review--busy) 'scanning)
+      (remhash name limen-review--busy)
+      (unless (with-demoted-errors "Cannot type a review turn: %S"
+                (limen-review--type queued agent receiver t))
+        (limen-review--drain name)))))
 
 (defun limen-review--typed (queued)
   "Record QUEUED's send typed and let its agent type its next turn."
@@ -1137,11 +1176,31 @@ not make, never does (TR-3).  The agents queued for type where they may."
     (setq limen-review--indexed t)))
 
 (defun limen-review--agent-sends (turn name)
-  "Return the review sends TURN holds for the herdr agent NAME."
+  "Return the review sends TURN holds for the herdr agent NAME, none dropped."
   (seq-filter (lambda (send)
                 (and (scholia-db-send-review-p send)
-                     (equal (scholia-db-send-agent send) name)))
+                     (equal (scholia-db-send-agent send) name)
+                     (not (eq (limen-review-send-state send) 'dropped))))
               (scholia-db-annotation-sends turn)))
+
+(defun limen-review--scan-sent (turn name then)
+  "Scan every receiver TURN was typed to for agent NAME, then call THEN.
+THEN, a function of no arguments, is called once every scan ended, or
+at once when there is no receiver or nothing to scan."
+  (let* ((receivers (delete-dups
+                     (delq nil (mapcar #'scholia-db-send-session-id
+                                       (limen-review--agent-sends turn name)))))
+         (pending (length receivers))
+         (scanned (lambda ()
+                    (when (<= (cl-decf pending) 0)
+                      (funcall then)))))
+    (if receivers
+        (dolist (receiver receivers)
+          (limen-review--deliveries-of receiver)
+          (if-let* ((scan (limen-review--scan-receiver receiver)))
+              (limen-review-scan scan scanned)
+            (funcall scanned)))
+      (funcall then))))
 
 (defun limen-review--retype (session id name)
   "Queue turn ID of SESSION for agent NAME again, unless it arrived meanwhile.
@@ -1197,10 +1256,7 @@ point."
                                                     (limen-review-binding session))
                          (user-error "Thread of %s talks to no agent" id)))
                (statuses (mapcar #'limen-review--send-status
-                                 (limen-review--agent-sends turn name)))
-               (receivers (delete-dups
-                           (delq nil (mapcar #'scholia-db-send-session-id
-                                             (limen-review--agent-sends turn name))))))
+                                 (limen-review--agent-sends turn name))))
     (cond ((memq 'delivered statuses)
            (message "Review turn %s reached %s already" id name))
           ((seq-some (lambda (status) (memq status '(queued typing))) statuses)
@@ -1208,17 +1264,8 @@ point."
           ((not (seq-some (lambda (status) (memq status '(typed unconfirmed))) statuses))
            (user-error "Review turn %s was never typed to %s" id name))
           (t
-           (let* ((pending (length receivers))
-                  (retype (lambda ()
-                            (when (<= (cl-decf pending) 0)
-                              (limen-review--retype session id name)))))
-             (if receivers
-                 (dolist (receiver receivers)
-                   (limen-review--deliveries-of receiver)
-                   (if-let* ((scanned (limen-review--scan-receiver receiver)))
-                       (limen-review-scan scanned retype)
-                     (funcall retype)))
-               (funcall retype)))))))
+           (limen-review--scan-sent turn name
+                                    (lambda () (limen-review--retype session id name)))))))
 
 ;;; Delivery
 

@@ -299,6 +299,19 @@ KEYS may set :status, :session, :path and :agent."
                    nil)
                   'delivered)))))
 
+(ert-deftest limen-review-dropped-send-gives-its-turn-no-status ()
+  (limen-review-tests--with-plists
+    (let* ((dropped (append (limen-review-tests--send 'queued)
+                            (list :dropped limen-review-tests--now)))
+           (alone `(:id "b" :sends (,dropped))))
+      (should (eq (limen-review-send-state dropped) 'dropped))
+      (should-not (limen-review-turn-status alone nil))
+      (should-not (limen-review-turn-status alone nil '((:id "c" :author-kind agent))))
+      (should (eq (limen-review-turn-status
+                   `(:id "b" :sends (,(limen-review-tests--send 'delivered "s1") ,dropped))
+                   nil)
+                  'delivered)))))
+
 (ert-deftest limen-review-turn-status-is-unconfirmed-once-typing-or-a-scan-failed ()
   "A typing mark without a request in flight, or a typed turn the last scan missed."
   (limen-review-tests--with-state
