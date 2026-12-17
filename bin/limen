@@ -17,7 +17,7 @@ Commands:
   trail        List recently visited Emacs buffers
   buffer       Work with Emacs buffers
   compile      Inspect Emacs compilation buffers
-  annotations  Inspect scholia annotation sessions
+  annotations  Inspect and answer scholia annotation threads
   windows      List Emacs windows
   diagnostics  List Flymake diagnostics
   projects     List known projects
@@ -143,13 +143,14 @@ EOF
 
 annotations_help() {
     cat <<'EOF'
-Inspect scholia annotation sessions.
+Inspect and answer scholia annotation threads.
 
 Usage: limen annotations <COMMAND>
 
 Commands:
   sessions          List sessions with project-confined file counts
   list [OPTIONS]    List annotations from visible or named sessions
+  show <ID>         Print the thread of a thread or turn id
   export [OPTIONS]  Render a session's annotations in an export format
 
 Options:
@@ -178,7 +179,25 @@ Options:
       --session <NAME>  Session name; omit for the visible sessions
       --path <PATH>     Project-relative or absolute file path
       --limit <N>       Return at most N annotations
+      --open            Only threads whose last turn is not an agent's
+      --mine            Only threads bound or sent to the calling agent
   -h, --help            Print help
+EOF
+}
+
+annotations_show_help() {
+    cat <<'EOF'
+Print a thread in reference form, every turn as [ID] text with its
+author and status, the named turn marked.
+
+Usage: limen annotations show <ID> [OPTIONS]
+
+Arguments:
+  <ID>  Thread or turn id
+
+Options:
+      --since <ID>  Print only the turns after this turn
+  -h, --help        Print help
 EOF
 }
 
@@ -393,6 +412,7 @@ show_help() {
                 "compile read") compile_read_help ;;
                 "annotations sessions") annotations_sessions_help ;;
                 "annotations list") annotations_list_help ;;
+                "annotations show") annotations_show_help ;;
                 "annotations export") annotations_export_help ;;
                 *) usage help ;;
             esac
@@ -630,6 +650,8 @@ case ${1-} in
                 session_seen=
                 path_seen=
                 limit_seen=
+                open_seen=
+                mine_seen=
                 shift 2
                 while [ "$#" -gt 0 ]; do
                     case $1 in
@@ -651,9 +673,49 @@ case ${1-} in
                             add_integer_argument limit "$2" annotations_list_help
                             shift 2
                             ;;
+                        --open)
+                            [ -z "$open_seen" ] || usage annotations_list_help
+                            open_seen=true
+                            append_argument '"open":true'
+                            shift
+                            ;;
+                        --mine)
+                            [ -z "$mine_seen" ] || usage annotations_list_help
+                            mine_seen=true
+                            append_argument '"mine":true'
+                            shift
+                            ;;
                         *) usage annotations_list_help ;;
                     esac
                 done
+                arguments="{$argument_fields}"
+                ;;
+            show)
+                case ${3-} in -h|--help) [ "$#" -eq 3 ] || usage annotations_show_help; annotations_show_help; exit 0 ;; esac
+                method=call
+                operation=annotation.show
+                argument_fields=
+                id_seen=
+                since_seen=
+                shift 2
+                while [ "$#" -gt 0 ]; do
+                    case $1 in
+                        --since)
+                            [ "$#" -ge 2 ] && [ -z "$since_seen" ] || usage annotations_show_help
+                            since_seen=true
+                            add_string_argument since "$2"
+                            shift 2
+                            ;;
+                        -*) usage annotations_show_help ;;
+                        *)
+                            [ -z "$id_seen" ] || usage annotations_show_help
+                            id_seen=true
+                            add_string_argument id "$1"
+                            shift
+                            ;;
+                    esac
+                done
+                [ -n "$id_seen" ] || usage annotations_show_help
                 arguments="{$argument_fields}"
                 ;;
             export)

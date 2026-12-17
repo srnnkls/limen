@@ -20,6 +20,7 @@
 (require 'cl-lib)
 (require 'limen)
 (require 'limen-herdr)
+(require 'limen-review)
 
 (declare-function scholia-session-list "ext:scholia-session" ())
 (declare-function scholia-session-name-p "ext:scholia-core" (name))
@@ -40,6 +41,15 @@
 (declare-function scholia-db-annotation-annotated-text "ext:scholia-db"
                   (annotation))
 (declare-function scholia-db-annotation-reply-to "ext:scholia-db" (annotation))
+(declare-function scholia-db-annotation-author "ext:scholia-db" (annotation))
+(declare-function scholia-db-annotation-author-kind "ext:scholia-db" (annotation))
+(declare-function scholia-db-annotation-review-agent "ext:scholia-db" (annotation))
+(declare-function scholia-db-annotation-sends "ext:scholia-db" (annotation))
+(declare-function scholia-db-send-session-id "ext:scholia-db" (send))
+(declare-function scholia-export-turn-reference "ext:scholia-export" (turn))
+(declare-function scholia-export-thread-reference "ext:scholia-export" (root file))
+(declare-function scholia-export-thread-payload "ext:scholia-export"
+                  (session file thread &optional marked))
 (declare-function scholia-export-session "ext:scholia-export"
                   (sessions &optional target format))
 (declare-function scholia-export--session-record "ext:scholia-export"
@@ -57,6 +67,8 @@
 (defvar scholia-visible-sessions)
 (defvar scholia-project-sessions)
 (defvar scholia-mode)
+(defvar scholia-export-directory)
+(defvar scholia-thread-status-function)
 
 (defconst limen-scholia-available-p
   (and (require 'scholia-vars nil t)
@@ -109,8 +121,27 @@
     (target . ,(if (limen-scholia--target-p name root) t :json-false))
     (files . ,(length (limen-scholia--confined-files name root)))))
 
-(defun limen-scholia--annotation-record (session file annotation)
-  "Return the JSON record for ANNOTATION of FILE in SESSION."
+(cl-defstruct (limen-scholia--thread (:constructor limen-scholia--make-thread))
+  "A thread of a scholia session.
+SESSION is the session name, FILE the file its root annotates and TURNS
+its turns, the root first."
+  (session nil :read-only t)
+  (file nil :read-only t)
+  (turns nil :read-only t))
+
+(defun limen-scholia--later (turn turns)
+  "Return the turns after TURN among TURNS."
+  (cdr (memq turn turns)))
+
+(defun limen-scholia--status (turn turns)
+  "Return the name of TURN's status in its thread TURNS, or nil."
+  (when-let* ((status (limen-review-turn-status
+                       turn nil (limen-scholia--later turn turns))))
+    (symbol-name status)))
+
+(defun limen-scholia--annotation-record (session file annotation turns)
+  "Return the JSON record for ANNOTATION of FILE in SESSION.
+TURNS is the thread ANNOTATION is a turn of, its root first."
   `((id . ,(scholia-db-annotation-id annotation))
     (session . ,session)
     (file . ,file)
@@ -119,7 +150,9 @@
     (end_column . ,(scholia-db-annotation-end-column annotation))
     (text . ,(scholia-db-annotation-text annotation))
     (annotated_text . ,(scholia-db-annotation-annotated-text annotation))
-    (reply_to . ,(scholia-db-annotation-reply-to annotation))))
+    (reply_to . ,(scholia-db-annotation-reply-to annotation))
+    (thread . ,(scholia-db-annotation-id (car turns)))
+    (status . ,(limen-scholia--status annotation turns))))
 
 (defun limen-scholia--require-session (name)
   "Return NAME when it is a known session, else signal invalid arguments."
@@ -154,26 +187,47 @@
     (vconcat (mapcar (lambda (name) (limen-scholia--session-record name root))
                      (limen-scholia--sessions)))))
 
+(defun limen-scholia--calling-agent (context)
+  "Return CONTEXT's `limen-calling-agent', or signal invalid arguments."
+  (or (limen-request-calling-agent context)
+      (signal 'limen-invalid-arguments
+              '("The mine field needs a call from an agent"))))
+
 (defun limen-scholia--list-operation (arguments context)
-  "List annotations selected by ARGUMENTS below CONTEXT's project root."
+  "List annotations selected by ARGUMENTS below CONTEXT's project root.
+ARGUMENTS' `open' keeps the threads awaiting an agent and `mine' those
+of the calling agent; either keeps every turn of a thread it selects."
   (let* ((root (limen-request-project-root context))
          (limit (alist-get 'limit arguments))
          (file (limen-scholia--selected-file arguments root))
+         (open (eq (alist-get 'open arguments) t))
+         (agent (and (eq (alist-get 'mine arguments) t)
+                     (limen-scholia--calling-agent context)))
+         (receiver (and agent (limen-review-agent-receiver agent)))
          (records nil))
     (when (and (integerp limit) (< limit 0))
       (signal 'limen-invalid-arguments '("The limit field must not be negative")))
     (catch 'done
       (dolist (name (limen-scholia--selected-sessions arguments))
-        (dolist (record (limen-scholia--session-records-for
-                         name (if file
-                                  (list file)
-                                (limen-scholia--confined-files name root))))
-          (dolist (annotation (scholia-db-record-annotations record))
-            (when (and (integerp limit) (>= (length records) limit))
-              (throw 'done nil))
-            (push (limen-scholia--annotation-record
-                   name (scholia-db-record-file record) annotation)
-                  records)))))
+        (let ((binding (and agent (limen-review-binding name))))
+          (dolist (record (limen-scholia--session-records-for
+                           name (if file
+                                    (list file)
+                                  (limen-scholia--confined-files name root))))
+            (let* ((annotations (scholia-db-record-annotations record))
+                   (threads (limen-review-threads annotations)))
+              (dolist (annotation annotations)
+                (let ((turns (seq-find (lambda (turns) (memq annotation turns))
+                                       threads)))
+                  (when (and (or (not open) (limen-scholia--open-thread-p turns))
+                             (or (not agent)
+                                 (limen-scholia--mine-thread-p
+                                  turns binding agent receiver)))
+                    (when (and (integerp limit) (>= (length records) limit))
+                      (throw 'done nil))
+                    (push (limen-scholia--annotation-record
+                           name (scholia-db-record-file record) annotation turns)
+                          records)))))))))
     (vconcat (nreverse records))))
 
 (defun limen-scholia--export-operation (arguments context)
@@ -200,25 +254,93 @@
                (list (format "Unknown export format %s" format)))))))
 
 (defun limen-scholia--open-thread-p (thread)
-  "Return non-nil when THREAD's last turn is not an agent turn."
-  (ignore thread)
-  (error "Not implemented"))
+  "Return non-nil when THREAD's last turn is not an agent turn.
+THREAD is its turns, the root first."
+  (not (eq (scholia-db-annotation-author-kind (car (last thread))) 'agent)))
 
-(defun limen-scholia--mine-thread-p (session thread agent receiver)
-  "Return non-nil when THREAD of SESSION belongs to calling AGENT.
-It does when its root's `:review-agent', else SESSION's binding, names
-AGENT, or when a turn of it was sent to RECEIVER, AGENT's receiver
-session.  AGENT is a `limen-calling-agent'."
-  (ignore session thread agent receiver)
-  (error "Not implemented"))
+(defun limen-scholia--mine-thread-p (thread binding agent receiver)
+  "Return non-nil when THREAD belongs to calling AGENT.
+It does when its root's `:review-agent', else BINDING, its session's,
+names AGENT, or when a turn of it was sent to RECEIVER, AGENT's
+`limen-review-receiver' or nil.  AGENT is a `limen-calling-agent' and
+THREAD its turns, the root first."
+  (or (equal (limen-review-thread-agent (car thread) binding)
+             (limen-calling-agent-name agent))
+      (and receiver
+           (let ((id (limen-review-receiver-session-id receiver)))
+             (seq-some (lambda (turn)
+                         (seq-some (lambda (send)
+                                     (equal (scholia-db-send-session-id send) id))
+                                   (scholia-db-annotation-sends turn)))
+                       thread)))))
+
+(defun limen-scholia--turn-p (id turn)
+  "Return non-nil when TURN carries ID."
+  (equal (scholia-db-annotation-id turn) id))
+
+(defun limen-scholia--find-thread (id root)
+  "Return the `limen-scholia--thread' holding the turn ID below ROOT.
+Every session is searched, confined to ROOT; signal
+`limen-invalid-arguments' when none holds ID."
+  (or (catch 'found
+        (dolist (name (limen-scholia--sessions))
+          (dolist (record (limen-scholia--session-records-for
+                           name (limen-scholia--confined-files name root)))
+            (dolist (turns (limen-review-threads
+                            (scholia-db-record-annotations record)))
+              (when (seq-find (apply-partially #'limen-scholia--turn-p id) turns)
+                (throw 'found (limen-scholia--make-thread
+                               :session name :file (scholia-db-record-file record)
+                               :turns turns)))))))
+      (signal 'limen-invalid-arguments (list (format "Unknown annotation %s" id)))))
+
+(defun limen-scholia--turn-record (turn turns marked)
+  "Return the JSON record of TURN of the thread TURNS, MARKED or not."
+  `((id . ,(scholia-db-annotation-id turn))
+    (author . ,(scholia-db-annotation-author turn))
+    (author_kind . ,(symbol-name (scholia-db-annotation-author-kind turn)))
+    (status . ,(limen-scholia--status turn turns))
+    (text . ,(scholia-db-annotation-text turn))
+    (marked . ,(if marked t :json-false))))
 
 (defun limen-scholia--show-operation (arguments context)
   "Return the thread of the turn ARGUMENTS name in reference form.
 The thread is found among CONTEXT's sessions by a thread or turn id,
 the named turn marked; ARGUMENTS' `since' keeps only the turns after
 the one it names."
-  (ignore arguments context)
-  (error "Not implemented"))
+  (let* ((root (limen-request-project-root context))
+         (id (alist-get 'id arguments))
+         (since (alist-get 'since arguments))
+         (thread (limen-scholia--find-thread id root))
+         (file (limen-scholia--thread-file thread))
+         (turns (limen-scholia--thread-turns thread))
+         (head (car turns))
+         (shown (if since
+                    (cdr (or (seq-drop-while
+                              (lambda (turn) (not (limen-scholia--turn-p since turn)))
+                              turns)
+                             (signal 'limen-invalid-arguments
+                                     (list (format "No turn %s in thread %s" since
+                                                   (scholia-db-annotation-id head))))))
+                  turns))
+         (scholia-export-directory root)
+         (scholia-thread-status-function
+          (lambda (_session turn)
+            (limen-review-turn-status turn nil (limen-scholia--later turn turns))))
+         (reference (scholia-export-thread-reference head file)))
+    `((thread . ,(scholia-db-annotation-id head))
+      (reference . ,reference)
+      (anchor . ,(scholia-db-annotation-annotated-text head))
+      (turns . ,(vconcat (mapcar (lambda (turn)
+                                   (limen-scholia--turn-record
+                                    turn turns (limen-scholia--turn-p id turn)))
+                                 shown)))
+      (text . ,(if since
+                   (string-join (cons reference
+                                      (mapcar #'scholia-export-turn-reference shown))
+                                "\n\n")
+                 (scholia-export-thread-payload
+                  (limen-scholia--thread-session thread) file turns id))))))
 
 (defun limen-scholia--reply-operation (arguments context)
   "Append ARGUMENTS' text as a turn under the thread of the id they name.
@@ -399,7 +521,22 @@ Nil comes back where SCOPE takes none."
                (:name "path" :type string
                       :description "Project-relative or absolute file path.")
                (:name "limit" :type integer
-                      :description "Maximum number of annotations to return."))
+                      :description "Maximum number of annotations to return.")
+               (:name "open" :type boolean
+                      :description "Only threads whose last turn is not an agent's.")
+               (:name "mine" :type boolean
+                      :description "Only threads bound or sent to the calling agent."))
+ :enabled-p (lambda (_context) limen-scholia-available-p))
+
+(limen-register-operation
+ "annotation.show" #'limen-scholia--show-operation
+ :command "annotations show"
+ :description "Print the thread of a thread or turn id in reference form, that turn marked."
+ :effect 'read
+ :parameters '((:name "id" :type string :required t
+                      :description "Thread or turn id.")
+               (:name "since" :type string
+                      :description "Print only the turns after this turn id."))
  :enabled-p (lambda (_context) limen-scholia-available-p))
 
 (limen-register-operation

@@ -178,5 +178,149 @@
         (should-not (limen-scholia--context-field nil root))
         (should-not (assq 'annotations (limen-call "context.get" nil context)))))))
 
+(defun limen-scholia-tests--reply (name file parent text &optional agent)
+  "Store TEXT answering PARENT in FILE of session NAME and return it.
+With AGENT, the turn is that agent's, written from receiver session s1."
+  (let* ((session-file (scholia-session-file name))
+         (reply (scholia-db-make-annotation
+                 (scholia-db-make-id) text nil nil nil nil nil
+                 (scholia-db-annotation-id parent))))
+    (if agent
+        (scholia-db-add-agent-turn session-file file
+                                   (scholia-db-annotation-set-agent reply agent "s1"))
+      (scholia-db-add-reply session-file file reply)
+      reply)))
+
+(defun limen-scholia-tests--ids (turns)
+  (mapcar (lambda (turn) (alist-get 'id turn)) (append turns nil)))
+
+(defun limen-scholia-tests--agent-context (root)
+  "Return a call from the agent reviewer in pane t7, receiver session s1."
+  (limen-make-request :interface 'cli :project-root root
+                      :caller (limen--make-caller :server "/tmp/hc.sock"
+                                                  :terminal "t7")))
+
+(defmacro limen-scholia-tests--as-reviewer (&rest body)
+  "Run BODY with pane t7 running the agent reviewer in receiver session s1."
+  (declare (indent 0) (debug (body)))
+  `(let ((limen-calling-agent-functions
+          (list (lambda (_server pane) (and (equal pane "t7") "reviewer")))))
+     (cl-letf (((symbol-function 'limen-review-agent-receiver)
+                (lambda (_agent)
+                  (limen-review--make-receiver :session-id "s1"
+                                               :transcript "/t/s1.jsonl"
+                                               :provider 'claude))))
+       ,@body)))
+
+(ert-deftest limen-scholia-show-prints-a-thread-by-any-turn-id ()
+  (limen-scholia-tests--with-project root
+    (let* ((file (limen-scholia-tests--write
+                  (expand-file-name "code.el" root) "alpha\nbeta\ngamma\n"))
+           (context (limen-scholia-tests--context root))
+           (head (scholia-db-add-root (scholia-session-file "review") file 1 2
+                                      "Why both?"))
+           (second (limen-scholia-tests--reply "review" file head "Because."
+                                               "reviewer"))
+           (third (limen-scholia-tests--reply "review" file second "Merge them."))
+           (ids (mapcar #'scholia-db-annotation-id (list head second third)))
+           (shown (limen-call "annotation.show" `((id . ,(nth 1 ids))) context))
+           (turns (alist-get 'turns shown)))
+      (should (equal (alist-get 'thread shown) (car ids)))
+      (should (equal (alist-get 'reference shown)
+                     (format "[thread %s] @code.el:1-2" (car ids))))
+      (should (equal (alist-get 'anchor shown) "alpha\nbeta"))
+      (should (equal (limen-scholia-tests--ids turns) ids))
+      (should (equal (mapcar (lambda (turn) (alist-get 'marked turn)) turns)
+                     '(:json-false t :json-false)))
+      (should (equal (mapcar (lambda (turn) (alist-get 'author_kind turn)) turns)
+                     '("user" "agent" "user")))
+      (should (equal (alist-get 'author (aref turns 1)) "reviewer"))
+      (should (equal (alist-get 'text (aref turns 2)) "Merge them."))
+      (should (assq 'status (aref turns 0)))
+      (should (string-prefix-p (alist-get 'reference shown) (alist-get 'text shown)))
+      (should (string-match-p (regexp-quote (format "▶ [%s] Because." (nth 1 ids)))
+                              (alist-get 'text shown)))
+      (should (equal (alist-get 'thread
+                                (limen-call "annotation.show"
+                                            `((id . ,(car ids))) context))
+                     (car ids)))
+      (let* ((since (limen-call "annotation.show"
+                                `((id . ,(nth 1 ids)) (since . ,(nth 1 ids)))
+                                context))
+             (text (alist-get 'text since)))
+        (should (equal (limen-scholia-tests--ids (alist-get 'turns since))
+                       (last ids)))
+        (should (string-prefix-p (alist-get 'reference shown) text))
+        (should (string-match-p (regexp-quote (format "[%s] Merge them." (nth 2 ids)))
+                                text))
+        (should-not (string-match-p (regexp-quote "Because.") text)))
+      (should-error (limen-call "annotation.show" '((id . "missing")) context)
+                    :type 'limen-invalid-arguments)
+      (should-error (limen-call "annotation.show"
+                                `((id . ,(car ids)) (since . "missing"))
+                                context)
+                    :type 'limen-invalid-arguments))))
+
+(ert-deftest limen-scholia-list-gives-every-record-its-thread-and-status ()
+  (limen-scholia-tests--with-project root
+    (let* ((file (limen-scholia-tests--write
+                  (expand-file-name "code.el" root) "alpha\nbeta\n"))
+           (context (limen-scholia-tests--context root))
+           (head (scholia-db-add-root (scholia-session-file "review") file 1 1 "One"))
+           (reply (limen-scholia-tests--reply "review" file head "Two"))
+           (records (append (limen-call "annotation.list" '((session . "review"))
+                                        context)
+                            nil)))
+      (should (equal (mapcar (lambda (record) (alist-get 'id record)) records)
+                     (mapcar #'scholia-db-annotation-id (list head reply))))
+      (dolist (record records)
+        (should (equal (alist-get 'thread record) (scholia-db-annotation-id head)))
+        (should (assq 'status record))))))
+
+(ert-deftest limen-scholia-list-open-mine-keeps-the-agents-awaiting-threads ()
+  (limen-scholia-tests--with-project root
+    (let* ((file (limen-scholia-tests--write
+                  (expand-file-name "code.el" root) "alpha\nbeta\ngamma\ndelta\n"))
+           (session-file (scholia-session-file "review"))
+           (context (limen-scholia-tests--agent-context root))
+           (answered (scholia-db-add-root session-file file 1 1 "Answered"))
+           (awaiting (scholia-db-add-root session-file file 2 2 "Awaiting"))
+           (other (scholia-db-add-root session-file file 3 3 "Elsewhere"
+                                       :review-agent "other"))
+           (sent (scholia-db-add-root (scholia-session-file "loose") file 4 4 "Sent"
+                                      :sends (list (scholia-db-make-send
+                                                    :queued "2026-12-17T12:00:00+0100"
+                                                    :session-id "s1")))))
+      (scholia-db-set-session-value session-file scholia-db-review-agent-key "reviewer")
+      (limen-scholia-tests--reply "review" file answered "Done." "reviewer")
+      (let ((follow (limen-scholia-tests--reply "review" file awaiting "Done?"
+                                                "reviewer")))
+        (limen-scholia-tests--reply "review" file follow "Not yet."))
+      (limen-scholia-tests--as-reviewer
+        (let* ((records (append (limen-call "annotation.list"
+                                            '((session . "review") (open . t)
+                                              (mine . t))
+                                            context)
+                                nil)))
+          (should (equal (delete-dups (mapcar (lambda (r) (alist-get 'thread r))
+                                              records))
+                         (list (scholia-db-annotation-id awaiting))))
+          (should (= (length records) 3))
+          (should (seq-every-p (lambda (r) (assq 'status r)) records)))
+        (should (equal (mapcar (lambda (r) (alist-get 'thread r))
+                               (append (limen-call "annotation.list"
+                                                   '((session . "loose") (mine . t))
+                                                   context)
+                                       nil))
+                       (list (scholia-db-annotation-id sent))))
+        (should-not (seq-find (lambda (r) (equal (alist-get 'thread r)
+                                                 (scholia-db-annotation-id other)))
+                              (limen-call "annotation.list"
+                                          '((session . "review") (mine . t))
+                                          context))))
+      (should-error (limen-call "annotation.list" '((session . "review") (mine . t))
+                                (limen-scholia-tests--context root))
+                    :type 'limen-invalid-arguments))))
+
 (provide 'limen-scholia-tests)
 ;;; limen-scholia-tests.el ends here
