@@ -415,6 +415,11 @@ decode() {
 
 argument_fields=
 
+add_caller_field() {
+    [ -n "$2" ] || return 0
+    caller_fields="$caller_fields,\"$1\":\"$(printf '%s' "$2" | encode)\""
+}
+
 append_argument() {
     if [ -n "$argument_fields" ]; then
         argument_fields="$argument_fields,$1"
@@ -961,8 +966,12 @@ fi
 cwd_base64=$(printf '%s' "$cwd" | encode)
 case $method in
     call)
-        request=$(printf '{"version":1,"method":"call","operation":"%s","arguments":%s,"cwd_base64":"%s"}' \
-            "$operation" "$arguments" "$cwd_base64")
+        caller_fields=
+        add_caller_field session_base64 "${LIMEN_SESSION:-}"
+        add_caller_field server_base64 "${HC_TERMINAL_SOCKET:-}"
+        add_caller_field pane_base64 "${HC_TERMINAL_ID:-}"
+        request=$(printf '{"version":1,"method":"call","operation":"%s","arguments":%s,"cwd_base64":"%s"%s}' \
+            "$operation" "$arguments" "$cwd_base64" "$caller_fields")
         ;;
     hook)
         request=$(printf '{"version":1,"method":"hook","provider":"%s","session_base64":"%s","server_base64":"%s","pane_base64":"%s","payload_base64":"%s","cwd_base64":"%s"}' \
@@ -986,8 +995,8 @@ case $operation in
     trail.*)
         expression="(progn (require 'limen) (require 'limen-trail) (limen-server-dispatch \"$encoded\"))"
         ;;
-    annotation.*)
-        expression="(progn (require 'limen) (require 'limen-scholia nil t) (limen-server-dispatch \"$encoded\"))"
+    annotation.*|review.*)
+        expression="(progn (require 'limen) (require 'limen-scholia nil t) (require 'limen-review nil t) (limen-server-dispatch \"$encoded\"))"
         ;;
     context.*)
         expression="(progn (require 'limen) (require 'limen-compile) (require 'limen-trail) (require 'limen-scholia nil t) (limen-server-dispatch \"$encoded\"))"
