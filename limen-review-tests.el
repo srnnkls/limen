@@ -45,6 +45,8 @@ KEYS may set :status, :session, :path and :agent."
          (limen-review--busy (make-hash-table :test #'equal))
          (limen-review--deliveries (make-hash-table :test #'equal))
          (limen-review--scans (make-hash-table :test #'equal))
+         (limen-review--typing (make-hash-table :test #'equal))
+         (limen-review--missed (make-hash-table :test #'equal))
          (limen-review--indexed t)
          (limen--sessions (make-hash-table :test #'eq)))
      (cl-letf (((symbol-function 'herdr-agent-get)
@@ -253,7 +255,9 @@ KEYS may set :status, :session, :path and :agent."
              ((symbol-function 'scholia-db-send-delivered)
               (lambda (send) (plist-get send :delivered)))
              ((symbol-function 'scholia-db-send-session-id)
-              (lambda (send) (plist-get send :session-id))))
+              (lambda (send) (plist-get send :session-id)))
+             ((symbol-function 'scholia-db-send-id)
+              (lambda (send) (plist-get send :send-id))))
      ,@body))
 
 (defconst limen-review-tests--now "2026-12-17T12:00:00+0100")
@@ -286,11 +290,35 @@ KEYS may set :status, :session, :path and :agent."
       (should (eq (limen-review-turn-status
                    `(:id "d" :sends (,(limen-review-tests--send 'typing "s1")))
                    "s1")
-                  'typing))
+                  'unconfirmed))
       (should (eq (limen-review-turn-status
                    `(:id "e" :sends (,(limen-review-tests--send 'delivered "s1")))
                    nil)
                   'delivered)))))
+
+(ert-deftest limen-review-turn-status-is-unconfirmed-once-typing-or-a-scan-failed ()
+  "A typing mark without a request in flight, or a typed turn the last scan missed."
+  (limen-review-tests--with-state
+    (limen-review-tests--with-plists
+      (let ((typing `(:id "d" :sends (,(limen-review-tests--send 'typing "s1"))))
+            (typed `(:id "b" :sends (,(limen-review-tests--send 'typed "s1")))))
+        (puthash "send-typing" t limen-review--typing)
+        (should (eq (limen-review-turn-status typing nil) 'typing))
+        (remhash "send-typing" limen-review--typing)
+        (should (eq (limen-review-turn-status typing nil) 'unconfirmed))
+        (should (eq (limen-review-turn-status typed nil) 'typed))
+        (puthash "send-typed" t limen-review--missed)
+        (should (eq (limen-review-turn-status typed nil) 'unconfirmed))
+        (should (eq (limen-review-turn-status
+                     `(:id "b" :sends (,(limen-review-tests--send 'typed "s1")
+                                       ,(limen-review-tests--send 'delivered "s2")))
+                     nil)
+                    'delivered))
+        (should (eq (limen-review-turn-status
+                     `(:id "b" :sends (,(limen-review-tests--send 'typed "s1")
+                                       ,(limen-review-tests--send 'queued)))
+                     nil)
+                    'unconfirmed))))))
 
 (ert-deftest limen-review-turn-status-reads-a-legacy-send-as-delivered ()
   (limen-review-tests--with-plists
@@ -571,7 +599,9 @@ writes to session review."
                 (should (equal (mapcar #'butlast marked)
                                '(("/sessions/review" "b2" "send-b2"))))
                 (should (eq (nth 3 (car marked)) :delivered))
-                (should (equal (gethash "s1" limen-review--deliveries) (list shown))))
+                (should (equal (gethash "s1" limen-review--deliveries) (list shown)))
+                (should (gethash "send-a1" limen-review--missed))
+                (should-not (gethash "send-b2" limen-review--missed)))
             (delete-file file)))))))
 
 (ert-deftest limen-review-scan-runs-once-per-receiver-and-again-after ()
@@ -604,12 +634,32 @@ writes to session review."
 
 (ert-deftest limen-review-scan-leaves-a-receiver-without-turns-alone ()
   (limen-review-tests--with-state
-    (cl-letf (((symbol-function 'make-process)
-               (lambda (&rest _) (error "Scanned without a turn to find"))))
-      (should-not (limen-review-scan (limen-review-tests--receiver "/t/s1.jsonl")))
-      (limen-review-tests--index (limen-review-tests--delivery "a1" "Why?"))
-      (should-not (limen-review-scan (limen-review-tests--receiver
-                                      "/nonexistent/s1.jsonl"))))))
+    (let ((told 0))
+      (cl-letf (((symbol-function 'make-process)
+                 (lambda (&rest _) (error "Scanned without a turn to find"))))
+        (should-not (limen-review-scan (limen-review-tests--receiver "/t/s1.jsonl")
+                                       (lambda () (cl-incf told))))
+        (limen-review-tests--index (limen-review-tests--delivery "a1" "Why?"))
+        (should-not (limen-review-scan (limen-review-tests--receiver
+                                        "/nonexistent/s1.jsonl")
+                                       (lambda () (cl-incf told))))
+        (should (= told 2))))))
+
+(ert-deftest limen-review-scan-tells-who-asked-once-a-later-scan-ends ()
+  (limen-review-tests--with-state
+    (let ((file (limen-fixtures-transcript-file 'claude "[x9] Other" "[a1] Why?"))
+          told
+          marked)
+      (unwind-protect
+          (limen-review-tests--marking marked
+            (limen-review-tests--index (limen-review-tests--delivery "a1" "Why?"))
+            (let ((receiver (limen-review-tests--receiver file)))
+              (limen-review-scan receiver (lambda () (push 'first told)))
+              (limen-review-scan receiver (lambda () (push 'second told)))
+              (should-not told)
+              (limen-review-tests--await-scans)
+              (should (equal told '(second first)))))
+        (delete-file file)))))
 
 (ert-deftest limen-review-prompt-and-stop-scan-a-receiver-with-turns ()
   (limen-review-tests--with-state

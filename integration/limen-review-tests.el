@@ -222,6 +222,8 @@ Every synchronous herdr call fails (TR-6)."
          (limen-review--busy (make-hash-table :test #'equal))
          (limen-review--deliveries (make-hash-table :test #'equal))
          (limen-review--scans (make-hash-table :test #'equal))
+         (limen-review--typing (make-hash-table :test #'equal))
+         (limen-review--missed (make-hash-table :test #'equal))
          (limen-review--indexed nil)
          (limen-review-tests--typed nil))
      (cl-letf (((symbol-function 'herdr-request)
@@ -591,6 +593,96 @@ Every synchronous herdr call fails (TR-6)."
             (should (equal (limen-review-tests--state session-file file id)
                            '(delivered))))
         (delete-file transcript)))))
+
+(defun limen-review-tests--status (session-file file id)
+  "Return the status turn ID of FILE in SESSION-FILE draws."
+  (limen-review-thread-status "review" (limen-review-tests--stored session-file file id)))
+
+(ert-deftest limen-review-failed-typing-and-missed-scans-read-unconfirmed ()
+  "AC-8, AC-19, TR-3."
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (let* ((session-file (scholia-session-file "review"))
+             (root (scholia-db-add-root session-file file 1 2 "Why alpha?")))
+        (limen-review-tests--bound session-file)
+        (limen-review-tests--agent "idle")
+        (limen-review-tests--session-start "s1")
+        (let* ((id (scholia-db-annotation-id
+                    (limen-review-accept "review" file (scholia-db-annotation-id root)
+                                         "And beta?")))
+               (transcript (limen-review-tests--transcript
+                            "Something else" (format "[%s] And beta?" id))))
+          (unwind-protect
+              (progn
+                (should (eq (limen-review-tests--status session-file file id) 'typing))
+                (funcall (nth 4 (car limen-review-tests--typed)) '(herdr-error "Lost"))
+                (should (eq (limen-review-tests--status session-file file id)
+                            'unconfirmed))
+                (clrhash limen-review--deliveries)
+                (limen-review--rebuild "review")
+                (should (eq (limen-review-tests--status session-file file id)
+                            'unconfirmed))
+                (limen-review-tests--stop "s1" transcript)
+                (limen-review-tests--await-scans)
+                (should (eq (limen-review-tests--status session-file file id)
+                            'unconfirmed)))
+            (delete-file transcript)))))))
+
+(ert-deftest limen-review-resend-rescans-and-types-only-what-is-still-absent ()
+  "AC-8: resend types a turn the transcript still lacks, and only that."
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (let* ((session-file (scholia-session-file "review"))
+             (root (scholia-db-add-root session-file file 1 2 "Why alpha?"))
+             (other (scholia-db-add-root session-file file 3 3 "And gamma?")))
+        (limen-review-tests--bound session-file)
+        (limen-review-tests--agent "idle")
+        (limen-review-tests--session-start "s1")
+        (let* ((absent (scholia-db-annotation-id
+                        (limen-review-accept "review" file
+                                             (scholia-db-annotation-id root) "And beta?")))
+               (arrived (progn
+                          (funcall (nth 3 (car limen-review-tests--typed)) nil)
+                          (limen-review-tests--agent "working")
+                          (limen-review-tests--agent "idle")
+                          (scholia-db-annotation-id
+                           (limen-review-accept "review" file
+                                                (scholia-db-annotation-id other)
+                                                "Delta?"))))
+               (transcript (limen-review-tests--transcript
+                            "Something else" (format "[%s] And beta?" absent))))
+          (unwind-protect
+              (progn
+                (funcall (nth 3 (car limen-review-tests--typed)) nil)
+                (limen-review-tests--agent "working")
+                (limen-review-tests--agent "idle")
+                (should (= (length limen-review-tests--typed) 2))
+                (limen-review-tests--stop "s1" transcript)
+                (limen-review-tests--await-scans)
+                (should (eq (limen-review-tests--status session-file file absent)
+                            'unconfirmed))
+                (should (eq (limen-review-tests--status session-file file arrived)
+                            'unconfirmed))
+                (with-temp-file transcript
+                  (insert (limen-fixtures-transcript
+                           'claude (format "[%s] Delta?" arrived)
+                           (format "[%s] And beta?" absent))))
+                (limen-review-resend "review" arrived)
+                (limen-review-tests--await-scans)
+                (should (= (length limen-review-tests--typed) 2))
+                (should (equal (limen-review-tests--state session-file file arrived)
+                               '(delivered)))
+                (limen-review-resend "review" absent)
+                (limen-review-tests--await-scans)
+                (should (= (length limen-review-tests--typed) 3))
+                (should (string-match-p (regexp-quote (format "[%s] And beta?" absent))
+                                        (limen-review-tests--text
+                                         (car limen-review-tests--typed))))
+                (should (equal (limen-review-tests--state session-file file absent)
+                               '(typed typing)))
+                (should-error (limen-review-resend "review" absent) :type 'user-error)
+                (should (= (length limen-review-tests--typed) 3)))
+            (delete-file transcript)))))))
 
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here
