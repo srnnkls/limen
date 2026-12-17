@@ -23,6 +23,10 @@ hooks = gate.standard(
       glob = elispGlob
       check = "eask compile --strict \"limen*-tests.el\""
     }
+    ["shellcheck"] {
+      glob = List("bin/limen")
+      check = "shellcheck bin/limen"
+    }
   },
   new Mapping<String, Step> {
     ...elisp.heavy
