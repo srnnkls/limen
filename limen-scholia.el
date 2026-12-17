@@ -199,6 +199,49 @@
        (signal 'limen-invalid-arguments
                (list (format "Unknown export format %s" format)))))))
 
+(defun limen-scholia--open-thread-p (thread)
+  "Return non-nil when THREAD's last turn is not an agent turn."
+  (ignore thread)
+  (error "Not implemented"))
+
+(defun limen-scholia--mine-thread-p (session thread agent receiver)
+  "Return non-nil when THREAD of SESSION belongs to calling AGENT.
+It does when its root's `:review-agent', else SESSION's binding, names
+AGENT, or when a turn of it was sent to RECEIVER, AGENT's receiver
+session.  AGENT is a `limen-calling-agent'."
+  (ignore session thread agent receiver)
+  (error "Not implemented"))
+
+(defun limen-scholia--show-operation (arguments context)
+  "Return the thread of the turn ARGUMENTS name in reference form.
+The thread is found among CONTEXT's sessions by a thread or turn id,
+the named turn marked; ARGUMENTS' `since' keeps only the turns after
+the one it names."
+  (ignore arguments context)
+  (error "Not implemented"))
+
+(defun limen-scholia--reply-operation (arguments context)
+  "Append ARGUMENTS' text as a turn under the thread of the id they name.
+The turn is authored by CONTEXT's calling agent and recorded delivered
+to its receiver session, or authored by the user without one."
+  (ignore arguments context)
+  (error "Not implemented"))
+
+(defun limen-scholia--parse-range (value)
+  "Return the file and lines VALUE, a FILE:LINE[-LINE] string, names.
+The result is a list (FILE LINE END-LINE); signal
+`limen-invalid-arguments' when VALUE has another shape."
+  (ignore value)
+  (error "Not implemented"))
+
+(defun limen-scholia--add-operation (arguments context)
+  "Create a thread root on the range ARGUMENTS name below CONTEXT's root.
+The root goes to ARGUMENTS' session, else the session bound to the
+calling agent, else the project's write target; ARGUMENTS' agent sets
+the root's `:review-agent'."
+  (ignore arguments context)
+  (error "Not implemented"))
+
 (defun limen-scholia--context-section (context)
   "Return the annotations section of `context.get' for CONTEXT, or nil."
   (when-let* ((limen-scholia-available-p)

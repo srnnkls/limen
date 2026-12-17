@@ -101,10 +101,29 @@ terminal means the buffer the user came from, not the terminal."
 (defconst limen-deferred 'limen-deferred
   "Return value marking an operation that will complete through its request.")
 
+(cl-defstruct (limen-caller
+               (:constructor limen--make-caller))
+  "The agent pane a `limen' call came from, as its environment names it.
+SESSION is LIMEN_SESSION, the Limen session the pane runs under.  SERVER
+and TERMINAL are HC_TERMINAL_SOCKET and HC_TERMINAL_ID, the hc server
+socket and terminal id of the pane.  Any may be nil."
+  (session nil :read-only t)
+  (server nil :read-only t)
+  (terminal nil :read-only t))
+
+(cl-defstruct (limen-calling-agent
+               (:constructor limen--make-calling-agent))
+  "The herdr agent behind a `limen' call.
+NAME is its herdr agent name, SERVER the hc server socket and PANE the
+terminal id it runs in."
+  (name nil :read-only t)
+  (server nil :read-only t)
+  (pane nil :read-only t))
+
 (cl-defstruct (limen-request
                (:constructor limen--make-request))
   interface source session project-root owner generation frame window resolver rejecter
-  canceller)
+  canceller caller)
 
 (cl-defstruct (limen-session
                (:constructor limen--make-session))
@@ -245,16 +264,27 @@ LOCATION is a cons of the Herdr server key and the pane id."
 
 (cl-defun limen-make-request
     (&key interface source session project-root owner generation frame window resolve reject
-          cancel)
+          cancel caller)
   "Create a request from INTERFACE and SOURCE.
 SESSION supplies PROJECT-ROOT, OWNER, and GENERATION defaults.  FRAME and WINDOW
-locate editor work; RESOLVE, REJECT, and CANCEL manage deferred requests."
+locate editor work; RESOLVE, REJECT, and CANCEL manage deferred requests.
+CALLER is the `limen-caller' a call came from; without one the request
+acts as the user."
   (limen--make-request
    :interface interface :source source :session session
    :project-root (or project-root (and session (limen-session-project-root session)))
    :owner (or owner (and session (limen-session-owner session)))
    :generation (or generation (and session (limen-session-generation session)) 0)
-   :frame frame :window window :resolver resolve :rejecter reject :canceller cancel))
+   :frame frame :window window :resolver resolve :rejecter reject :canceller cancel
+   :caller caller))
+
+(defun limen-request-calling-agent (request)
+  "Return the `limen-calling-agent' behind REQUEST's caller, or nil.
+Nil means the call acts as the user.  An agent the cache does not hold
+is resolved with one synchronous `herdr-agent-get', which only the call
+path may make."
+  (ignore request)
+  (error "Not implemented"))
 
 (defun limen-request-resolve (request value)
   "Resolve REQUEST with VALUE when its session generation is still current."
@@ -1602,6 +1632,11 @@ Each function returns a JSON value, or nil to omit the section.")
             (cons (car argument)
                   (limen--decode-cli-argument (cdr argument))))
           arguments))
+
+(defun limen--request-caller (request)
+  "Return the `limen-caller' the decoded call REQUEST carries, or nil."
+  (ignore request)
+  (error "Not implemented"))
 
 (defun limen--request-context (request)
   "Build an invocation context from REQUEST."
