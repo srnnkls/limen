@@ -224,11 +224,11 @@ annotations_add_help() {
     cat <<'EOF'
 Root a thread on lines of a project file.
 
-Usage: limen annotations add <FILE:LINE[-LINE]> <TEXT> [OPTIONS]
+Usage: limen annotations add [OPTIONS] [--] <FILE:LINE[-LINE]> <TEXT>
 
 Arguments:
   <FILE:LINE[-LINE]>  Project-relative or absolute file and its lines
-  <TEXT>              Text of the root
+  <TEXT>              Text of the root; after `--` it may start with `-`
 
 Options:
       --session <NAME>  Session; defaults to the one bound to the calling
@@ -821,6 +821,19 @@ case ${1-} in
                             agent_seen=true
                             add_string_argument agent "$2"
                             shift 2
+                            ;;
+                        --)
+                            shift
+                            [ "$#" -gt 0 ] || usage annotations_add_help
+                            for word in "$@"; do
+                                case $positionals in
+                                    0) add_string_argument range "$word" ;;
+                                    1) add_string_argument text "$word" ;;
+                                    *) usage annotations_add_help ;;
+                                esac
+                                positionals=$((positionals + 1))
+                            done
+                            break
                             ;;
                         -*) usage annotations_add_help ;;
                         *)
