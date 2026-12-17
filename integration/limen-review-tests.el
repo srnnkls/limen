@@ -50,5 +50,29 @@
           "reviewer" "s1" "p1"))
         (should (eq (limen-review-thread-status "review" stored) 'answered))))))
 
+(ert-deftest limen-review-start-binds-the-session-table-or-leaves-it ()
+  (limen-review-tests--with-store file
+    (ignore file)
+    (let ((limen-review--agents (make-hash-table :test #'equal))
+          (session-file (scholia-session-file "review"))
+          (context (limen-make-request :interface 'cli
+                                       :project-root default-directory)))
+      (puthash "coder" (limen-review--make-agent :name "coder" :server "/s"
+                                                 :terminal "t8" :harness "codex")
+               limen-review--agents)
+      (puthash "reviewer" (limen-review--make-agent :name "reviewer" :server "/s"
+                                                    :terminal "t7" :harness "claude")
+               limen-review--agents)
+      (cl-letf (((symbol-function 'limen-review--hooked-harness-p)
+                 (lambda (kind) (equal kind "claude"))))
+        (should-error (limen-review--start-operation
+                       '((session . "review") (agent . "coder")) context)
+                      :type 'limen-operation-failed)
+        (should-not (limen-review-binding "review"))
+        (limen-review--start-operation '((session . "review") (agent . "reviewer"))
+                                       context)
+        (should (equal (scholia-db-session-review-agent session-file) "reviewer"))
+        (should (equal (limen-review-binding "review") "reviewer"))))))
+
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

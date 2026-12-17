@@ -126,7 +126,7 @@
   (or (equal name (scholia-session-default-name))
       (and root (equal name (limen-scholia--project-session root)))))
 
-(defun limen-scholia--write-target (root)
+(defun limen-scholia-write-target (root)
   "Return the session the project at ROOT writes to."
   (or (limen-scholia--project-session root) (scholia-session-default-name)))
 
@@ -453,7 +453,7 @@ the root's `:review-agent'."
                (session (if-let* ((name (alist-get 'session arguments)))
                             (limen-scholia--require-session name)
                           (or (and agent (limen-scholia--bound-session agent))
-                              (limen-scholia--write-target root))))
+                              (limen-scholia-write-target root))))
                (receiver (and agent (limen-review-agent-receiver agent)))
                (fields (append
                         (and agent
