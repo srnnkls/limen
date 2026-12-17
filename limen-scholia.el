@@ -177,12 +177,14 @@ TURNS is the thread ANNOTATION is a turn of, its root first."
     (signal 'limen-invalid-arguments (list (format "Unknown session %s" name))))
   name)
 
-(defun limen-scholia--selected-sessions (arguments)
-  "Return the sessions ARGUMENTS select, defaulting to the visible ones."
+(defun limen-scholia--selected-sessions (arguments &optional all)
+  "Return the sessions ARGUMENTS select.
+Without a named session, default to every session when ALL is non-nil,
+else to the visible ones."
   (let ((name (alist-get 'session arguments)))
-    (if name
-        (list (limen-scholia--require-session name))
-      (limen-scholia--visible-sessions))))
+    (cond (name (list (limen-scholia--require-session name)))
+          (all (limen-scholia--sessions))
+          (t (limen-scholia--visible-sessions)))))
 
 (defun limen-scholia--selected-file (arguments root)
   "Return the confined file ARGUMENTS name below ROOT, or nil."
@@ -212,7 +214,9 @@ TURNS is the thread ANNOTATION is a turn of, its root first."
 (defun limen-scholia--list-operation (arguments context)
   "List annotations selected by ARGUMENTS below CONTEXT's project root.
 ARGUMENTS' `open' keeps the threads awaiting an agent and `mine' those
-of the calling agent; either keeps every turn of a thread it selects."
+of the calling agent; either keeps every turn of a thread it selects.
+Without a named session, `mine' searches every session, others the
+visible ones."
   (let* ((root (limen-request-project-root context))
          (limit (alist-get 'limit arguments))
          (file (limen-scholia--selected-file arguments root))
@@ -224,7 +228,7 @@ of the calling agent; either keeps every turn of a thread it selects."
     (when (and (integerp limit) (< limit 0))
       (signal 'limen-invalid-arguments '("The limit field must not be negative")))
     (catch 'done
-      (dolist (name (limen-scholia--selected-sessions arguments))
+      (dolist (name (limen-scholia--selected-sessions arguments agent))
         (let ((binding (and agent (limen-review-binding name))))
           (dolist (record (limen-scholia--session-records-for
                            name (if file
