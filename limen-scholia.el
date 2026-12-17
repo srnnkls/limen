@@ -368,7 +368,9 @@ the one it names."
 (defun limen-scholia--reply-operation (arguments context)
   "Append ARGUMENTS' text as a turn under the thread of the id they name.
 The turn is authored by CONTEXT's calling agent and recorded delivered
-to its receiver session, or authored by the user without one."
+to its receiver session, or authored by the user without one; while
+`limen-review-mode' is on, the user's turn in a thread with an agent
+answers its last turn and is queued for that agent."
   (let* ((id (alist-get 'id arguments))
          (text (limen-scholia--text arguments))
          (thread (limen-scholia--find-thread id (limen-request-project-root context)))
@@ -377,9 +379,15 @@ to its receiver session, or authored by the user without one."
          (file (limen-scholia--thread-file thread))
          (agent (limen-request-calling-agent context))
          (receiver (and agent (limen-review-agent-receiver agent)))
+         (root (car (limen-scholia--thread-turns thread)))
          (reply (scholia-db-make-annotation (scholia-db-make-id) text
                                             nil nil nil nil nil id)))
     (cond
+     ((and (not agent) (bound-and-true-p limen-review-mode)
+           (limen-review-thread-agent root (limen-review-binding session)))
+      (setq reply (limen-review-accept session file
+                                       (scholia-db-annotation-id root) text))
+      (scholia-reload-annotations file session))
      (receiver
       (let ((name (limen-calling-agent-name agent))
             (session-id (limen-review-receiver-session-id receiver)))
@@ -396,8 +404,7 @@ to its receiver session, or authored by the user without one."
          reply))
       (scholia-reload-annotations file session)))
     `((id . ,(scholia-db-annotation-id reply))
-      (thread . ,(scholia-db-annotation-id
-                  (car (limen-scholia--thread-turns thread)))))))
+      (thread . ,(scholia-db-annotation-id root)))))
 
 (defun limen-scholia--parse-range (value)
   "Return the file and lines VALUE, a FILE:LINE[-LINE] string, names.
