@@ -47,6 +47,7 @@ KEYS may set :status, :session, :path and :agent."
          (limen-review--scans (make-hash-table :test #'equal))
          (limen-review--typing (make-hash-table :test #'equal))
          (limen-review--missed (make-hash-table :test #'equal))
+         (limen-review--prompts (make-hash-table :test #'equal))
          (limen-review--indexed t)
          (limen--sessions (make-hash-table :test #'eq)))
      (cl-letf (((symbol-function 'herdr-agent-get)
@@ -701,6 +702,43 @@ writes to session review."
         (limen-review-tests--event "UserPromptSubmit" "s1")
         (limen-review-tests--event "Stop" "s1")
         (should (= built 1))))))
+
+;;; Ingest
+
+(ert-deftest limen-review-a-prompt-carrying-one-typed-turn-opens-first-writer-wins ()
+  "AD-4, AC-9: several headers, no prompt id or another agent's turn open nothing."
+  (limen-review-tests--with-state
+    (cl-letf (((symbol-function 'limen-review-scan) #'ignore))
+      (limen-review--on-herdr-event limen-review-tests--socket "snapshot"
+                                    (limen-review-tests--entry "t7" "reviewer"))
+      (limen-review-tests--index
+       (limen-review-tests--delivery "a1" "Why?")
+       (limen-review-tests--delivery "b2" "And beta?")
+       (limen-review--make-delivery :session "review" :turn "c3" :text "Gamma?"
+                                    :send-id "send-c3" :session-id "s1"
+                                    :agent "other"))
+      (let ((prompt (lambda (id text)
+                      (apply #'limen-review-tests--event "UserPromptSubmit" "s1"
+                             `((prompt . ,text)
+                               ,@(and id `((prompt_id . ,id)))))))
+            (open (lambda ()
+                    (mapcar (lambda (prompt)
+                              (list (limen-review-prompt-prompt-id prompt)
+                                    (limen-review-prompt-turn prompt)))
+                            (gethash "s1" limen-review--prompts)))))
+        (funcall prompt "p1" "[thread r] @code.el:1\n[a1] Why?")
+        (funcall prompt "p1" "[b2] And beta?")
+        (funcall prompt "p2" "[a1] Why?\n[b2] And beta?")
+        (funcall prompt nil "[b2] And beta?")
+        (funcall prompt "p3" "[c3] Gamma?")
+        (funcall prompt "p4" "Nothing typed here")
+        (should (equal (funcall open) '(("p1" "a1"))))
+        (funcall prompt "p5" "[b2] And beta?")
+        (should (equal (funcall open) '(("p5" "b2") ("p1" "a1"))))
+        (limen-review-note-reply "s1")
+        (should (equal (mapcar #'limen-review-prompt-replied
+                               (gethash "s1" limen-review--prompts))
+                       '(t nil)))))))
 
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

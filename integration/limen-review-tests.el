@@ -8,6 +8,7 @@
 (require 'scholia-export)
 (require 'limen-review)
 (require 'limen-fixtures-tests)
+(require 'limen-scholia)
 
 (defvar herdr-agent-event-functions)
 (defvar scholia-review-send-function)
@@ -224,6 +225,7 @@ Every synchronous herdr call fails (TR-6)."
          (limen-review--scans (make-hash-table :test #'equal))
          (limen-review--typing (make-hash-table :test #'equal))
          (limen-review--missed (make-hash-table :test #'equal))
+         (limen-review--prompts (make-hash-table :test #'equal))
          (limen-review--indexed nil)
          (limen-review-tests--typed nil))
      (cl-letf (((symbol-function 'herdr-request)
@@ -683,6 +685,119 @@ Every synchronous herdr call fails (TR-6)."
                 (should-error (limen-review-resend "review" absent) :type 'user-error)
                 (should (= (length limen-review-tests--typed) 3)))
             (delete-file transcript)))))))
+
+;;; Ingest
+
+(defun limen-review-tests--prompt (session-id prompt-id text)
+  "Report the UserPromptSubmit of PROMPT-ID carrying TEXT from SESSION-ID in t7."
+  (limen-review--on-event
+   "claude"
+   `((hook_event_name . "UserPromptSubmit") (session_id . ,session-id)
+     (prompt_id . ,prompt-id) (prompt . ,text)
+     (server . ,limen-review-tests--socket) (pane . "t7"))
+   nil nil))
+
+(defun limen-review-tests--answer (session-id prompt-id answer)
+  "Report the Stop of PROMPT-ID from SESSION-ID in t7 answering ANSWER."
+  (limen-review--on-event
+   "claude"
+   `((hook_event_name . "Stop") (session_id . ,session-id)
+     (prompt_id . ,prompt-id) (last_assistant_message . ,answer)
+     (server . ,limen-review-tests--socket) (pane . "t7"))
+   nil nil))
+
+(defun limen-review-tests--agent-turns (session-file file)
+  "Return the agent turns FILE holds in SESSION-FILE."
+  (seq-filter (lambda (turn) (eq (scholia-db-annotation-author-kind turn) 'agent))
+              (scholia-db-record-annotations (scholia-db-record session-file file))))
+
+(defmacro limen-review-tests--reviewing (&rest body)
+  "Run BODY with a bound review session, its typed root and reloads recorded.
+BODY sees SESSION-FILE, FILE, ROOT, the typed turn ID, its typed TEXT
+and RELOADS, the (FILE SESSION) of each reload, newest first."
+  (declare (indent 0) (debug (body)))
+  `(limen-review-tests--with-store file
+     (limen-review-tests--typing
+       (let* ((session-file (scholia-session-file "review"))
+              (root (scholia-db-add-root session-file file 1 2 "Why alpha?"))
+              (reloads nil))
+         (ignore root)
+         (cl-letf (((symbol-function 'scholia-reload-annotations)
+                    (lambda (file &optional session) (push (list file session) reloads))))
+           (limen-review-tests--bound session-file)
+           (limen-review-tests--agent "idle")
+           (limen-review-tests--session-start "s1")
+           (let* ((id (scholia-db-annotation-id
+                       (limen-review-accept "review" file
+                                            (scholia-db-annotation-id root)
+                                            "And beta?")))
+                  (text (limen-review-tests--text (car limen-review-tests--typed))))
+             (funcall (nth 3 (car limen-review-tests--typed)) nil)
+             ,@body))))))
+
+(ert-deftest limen-review-stop-of-a-single-thread-prompt-is-an-agent-turn ()
+  "FR-10, FR-19, AD-4: once per prompt, and never from an empty answer."
+  (limen-review-tests--reviewing
+    (limen-review-tests--prompt "s1" "p1" text)
+    (limen-review-tests--answer "s1" "p1" "Both are fine.")
+    (let ((answers (limen-review-tests--agent-turns session-file file)))
+      (should (= (length answers) 1))
+      (let ((answer (car answers)))
+        (should (equal (scholia-db-annotation-text answer) "Both are fine."))
+        (should (equal (scholia-db-annotation-reply-to answer) id))
+        (should (equal (scholia-db-annotation-agent answer) "reviewer"))
+        (should (equal (scholia-db-annotation-session-id answer) "s1"))
+        (should (equal (scholia-db-annotation-prompt-id answer) "p1"))
+        (should (equal (mapcar #'limen-review-send-state
+                               (scholia-db-annotation-sends answer))
+                       '(delivered)))))
+    (should (equal reloads `((,file "review"))))
+    (should (eq (limen-review-tests--status session-file file id) 'answered))
+    (limen-review-tests--prompt "s1" "p1" text)
+    (limen-review-tests--answer "s1" "p1" "Both are fine.")
+    (should (= (length (limen-review-tests--agent-turns session-file file)) 1))
+    (limen-review-tests--prompt "s1" "p2" text)
+    (limen-review-tests--answer "s1" "p2" "")
+    (limen-review-tests--answer "s1" "p3" "Unasked.")
+    (should (= (length (limen-review-tests--agent-turns session-file file)) 1))))
+
+(ert-deftest limen-review-a-reply-during-the-prompt-suppresses-its-ingest ()
+  "AC-2: the session answered through `annotations reply'; its Stop adds nothing."
+  (limen-review-tests--reviewing
+    (let ((limen-calling-agent-functions
+           (list (lambda (_server pane) (and (equal pane "t7") "reviewer")))))
+      (limen-review-tests--prompt "s1" "p1" text)
+      (limen-scholia--reply-operation
+       `((id . ,id) (text . "Because."))
+       (limen-make-request :interface 'cli
+                           :project-root (file-name-directory file)
+                           :caller (limen--make-caller
+                                    :server limen-review-tests--socket :terminal "t7")))
+      (limen-review-tests--answer "s1" "p1" "Because, as I wrote.")
+      (should (equal (mapcar #'scholia-db-annotation-text
+                             (limen-review-tests--agent-turns session-file file))
+                     '("Because."))))))
+
+(ert-deftest limen-review-prompts-of-two-threads-or-mid-turn-ingest-nothing ()
+  "AC-9."
+  (limen-review-tests--reviewing
+    (let* ((other (scholia-db-add-root session-file file 3 3 "And gamma?"))
+           (second (progn
+                     (limen-review-tests--agent "working")
+                     (limen-review-tests--agent "idle")
+                     (limen-review-accept "review" file
+                                          (scholia-db-annotation-id other) "Delta?")))
+           (both (concat text "\n\n"
+                         (limen-review-tests--text (car limen-review-tests--typed)))))
+      (should (= (length limen-review-tests--typed) 2))
+      (should (string-match-p (regexp-quote (scholia-db-annotation-id second)) both))
+      (limen-review-tests--prompt "s1" "p1" both)
+      (limen-review-tests--answer "s1" "p1" "Two answers in one.")
+      (limen-review-tests--prompt "s1" "p2" "Plain work, no review turn")
+      (limen-review-tests--prompt "s1" "p3" text)
+      (limen-review-tests--answer "s1" "p2" "Answer to the plain work.")
+      (limen-review-tests--answer "s1" "p3" "Late.")
+      (should-not (limen-review-tests--agent-turns session-file file)))))
 
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here
