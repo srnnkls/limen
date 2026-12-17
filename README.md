@@ -24,6 +24,11 @@ hooks feed an inbox of the questions agents are waiting on, notices between the 
 herd, the model and context columns of the Herdr dashboard, edit review in Magit, and live
 [memex.el](https://github.com/srnnkls/memex.el) transcripts.
 
+With [scholia](https://github.com/srnnkls/scholia), a review session holds annotation threads as
+conversations with one agent: each turn you write is typed to the agent once, as a reference it
+fetches by id, confirmed from the agent's transcript, and the agent's answers return into the
+thread.
+
 Reach for it when agents work on the code you have open and should ask Emacs instead of guessing
 from the disk, or when you run several agents under Herdr and want to steer them from Emacs.
 
@@ -71,8 +76,9 @@ extensions:
 
 The integrations load only when you ask for them: herdr.el for agents in hc terminals,
 [cera](https://github.com/srnnkls/cera) for the message field,
-[scholia](https://github.com/srnnkls/scholia) for annotations, memex.el for transcripts, and
-Magit for edit review. [Choosing what to load](GUIDE.md#choosing-what-to-load) lists which module
+[scholia](https://github.com/srnnkls/scholia) for annotations and review threads, memex.el for
+transcripts, Magit for edit review, and [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg` on
+`exec-path`) for confirming review turns. [Choosing what to load](GUIDE.md#choosing-what-to-load) lists which module
 needs which.
 
 ## Getting started
@@ -130,11 +136,14 @@ Limen binds no global key. These commands are the entry points:
 | [`limen-herd-dispatch`](REFERENCE.md#limen-herdel) | choose the herd notices agents receive; `N` in Herdr's herd menu |
 | [`limen-trail-clear`](REFERENCE.md#limen-trailel) | forget the buffer trail |
 | [`limen-inbox-clear`](REFERENCE.md#limen-inboxel) | forget every pending question |
+| [`limen-review-start`](REFERENCE.md#limen-reviewel) | bind a scholia session to a Herdr agent for review |
+| [`limen-review-resend`](REFERENCE.md#limen-reviewel) | search for an unconfirmed review turn again and retype it only when absent |
+| [`limen-annotation-add`](REFERENCE.md#limen-scholiael), [`limen-annotation-reply`](REFERENCE.md#limen-scholiael) | root a thread on the current lines, or answer the turn at point |
 | [`limen-model-backfill`](REFERENCE.md#limen-modelel), [`limen-usage-backfill`](REFERENCE.md#limen-usageel) | fill the dashboard's model and context columns for agents started earlier |
 
 Each feature is a global minor mode: `limen-trail-mode`, `limen-herdr-mode`, `limen-hooks-mode`,
 `limen-inbox-mode`, `limen-herd-mode`, `limen-model-mode`, `limen-usage-mode`,
-`limen-activity-mode`, `limen-memex-live-mode`, `limen-complete-mode` and
+`limen-activity-mode`, `limen-memex-live-mode`, `limen-review-mode`, `limen-complete-mode` and
 `limen-herdr-claude-auto-adopt-mode`.
 
 The `limen` command line:
@@ -148,7 +157,8 @@ The `limen` command line:
 | [`limen windows`](REFERENCE.md#limen-windows) | the file windows of the selected frame |
 | [`limen diagnostics`](REFERENCE.md#limen-diagnostics) | Flymake and Flycheck diagnostics |
 | [`limen compile`](REFERENCE.md#limen-compile) | existing compilation buffers |
-| [`limen annotations`](REFERENCE.md#limen-annotations) | scholia sessions and annotations |
+| [`limen annotations`](REFERENCE.md#limen-annotations) | scholia sessions, annotations and threads: list, show, reply, add, export |
+| [`limen review`](REFERENCE.md#limen-review) | bind a scholia session to an agent for review |
 | [`limen projects`](REFERENCE.md#limen-projects) | known projects |
 | [`limen agents`](REFERENCE.md#limen-agents) | live Herdr agents by workspace, and their herds |
 | [`limen skill`](REFERENCE.md#limen-skill) | agent instructions for the enabled operations |
@@ -168,6 +178,9 @@ The `limen` command line:
 | *adoption* | Emacs taking up an agent Herdr already runs, which gives it a session |
 | *attachment* | Emacs showing the terminal of an adopted agent |
 | *subscription* | a feature's claim on hook events, which decides what Limen installs |
+| *calling agent* | the Herdr agent whose terminal a `limen` call came from; a call from elsewhere acts as the user |
+| *review thread* | a scholia thread whose turns are typed to one Herdr agent and whose answers return into it |
+| *turn* | a thread's root or one of its replies, quoted as `[ID] text` |
 
 ## Documentation
 
@@ -202,6 +215,8 @@ Where the code lives:
   operations, the CLI dispatcher and the agent skill.
 - `limen-editor.el`, `limen-compile.el`, `limen-trail.el`, `limen-scholia.el`: interactive
   diffs, compilation buffers, the buffer trail, annotations.
+- `limen-review.el`: review threads: bindings, the typing queue, transcript confirmation and
+  answers.
 - `limen-mcp.el`: the loopback MCP server that serves the diff operations to Herdr-launched Codex,
   Pi and Oh My Pi agents.
 - `limen-provider.el`: what Limen knows about each harness.

@@ -30,6 +30,7 @@ Every mode is global. Limen binds no global key.
 | `limen-usage-mode` | - | report each agent's context use to Herdr; subscribes `context window` |
 | `limen-activity-mode` | - | date each agent in `herdr-status`'s updated column by when it last worked; subscribes `activity` |
 | `limen-memex-live-mode` | - | redraw memex transcripts as agents work; subscribes `memex` |
+| `limen-review-mode` | - | hold review threads with Herdr agents; subscribes `review-threads` |
 | `limen-complete-mode` | - | `@`, `#` and `/` completion in cera fields |
 
 A mode that subscribes to hook events asks, once per harness whose settings lack them, whether
@@ -53,6 +54,7 @@ Options are listed as name, type, default. `M-x customize-group RET limen` reach
 | Variable | Meaning |
 | --- | --- |
 | `limen-context-sections` | alist of `context.get` section names to functions of the request; a function returning nil omits its section |
+| `limen-calling-agent-functions` | functions called with a server key and a terminal id, returning the herdr name of the agent in that pane from a cache, or nil |
 
 | Hook | Called with |
 | --- | --- |
@@ -63,7 +65,8 @@ Options are listed as name, type, default. `M-x customize-group RET limen` reach
 Lisp interface: `limen-register-operation`, `limen-unregister-operation`, `limen-operations`,
 `limen-call`, `limen-open-session`, `limen-close-session`, `limen-find-session`,
 `limen-find-session-at`, `limen-make-request`,
-`limen-request-resolve`, `limen-request-reject`, `limen-request-cancel`, `limen-project-path`,
+`limen-request-resolve`, `limen-request-reject`, `limen-request-cancel`,
+`limen-request-calling-agent`, `limen-project-path`,
 `limen-project-file-p`, `limen-skill`. Their docstrings describe the arguments.
 
 ### limen-editor.el
@@ -104,10 +107,73 @@ listener's host, port and session count.
 
 ### limen-scholia.el
 
-No commands or options. Loading it registers the `annotation.*` operations, the `annotations`
-section of `context.get`, the `annotations:` line of sent context, and the annotations a message
-field can carry (`limen-message-cycle-annotations`). Loading it tries to load
-scholia; when that fails, the operations stay disabled until `limen-scholia` is loaded again.
+Loading it registers the `annotation.*` operations, the `annotations` section of `context.get`,
+the `annotations:` line of sent context, and the annotations a message field can carry
+(`limen-message-cycle-annotations`). It loads `limen-review`, which registers `review.start`.
+Loading it tries to load scholia; when that fails, the operations stay disabled until
+`limen-scholia` is loaded again. No options.
+
+| Command | Does |
+| --- | --- |
+| `limen-annotation-add` | root a thread on the region's lines, or the current line, as the user through `annotation.add`; with a prefix argument, read the session and the agent the thread talks to |
+| `limen-annotation-reply` | answer the turn at point as the user through `annotation.reply`; the turn goes to the agent with the thread's next send |
+
+A message field of a session `scholia-review-send-function` takes, under `limen-review-mode`,
+hands the annotations `C-c C-a` picks to review and carries none of them itself.
+
+Lisp interface: `limen-scholia-write-target`, `limen-scholia-annotation-references`,
+`limen-scholia-composer-payload`.
+
+### limen-review.el
+
+Review threads: a scholia session bound to a Herdr agent, its turns typed to the agent and
+confirmed from the agent's transcript. Loaded by `limen-scholia`; needs scholia and herdr.el, `rg`
+to confirm delivery, memex.el for the transcript popup and cera for the thread composer.
+
+| Command | Does |
+| --- | --- |
+| `limen-review-mode` | subscribe `SessionStart`, `UserPromptSubmit` and `Stop`, follow herdr's agent events, set scholia's status, send, reply and popup functions, and queue every session's queued turns, and the session switched to on each switch; disabling takes all of it back |
+| `limen-review-start` | read a session, defaulting to the project's, and a running agent of a hooked harness or a new agent of one; bind them through `review.start` and turn `limen-review-mode` on |
+| `limen-review-resend` | for a typed or unconfirmed turn of the thread at point, scan every transcript it was typed to and queue it again only when none holds it |
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `limen-review-popup-action` | `display-buffer` action | `nil` | how the transcript popup is shown; nil leaves it to `display-buffer` |
+| `limen-review-rg-program` | string | `"rg"` | ripgrep program transcripts are searched with; without it typed turns are never confirmed |
+
+`limen-review-mode` sets these scholia variables, and resets each on disabling while it still
+holds Limen's function:
+
+| Variable | Value |
+| --- | --- |
+| `scholia-thread-status-function` | `limen-review-thread-status` |
+| `scholia-review-send-function` | `limen-review-send` |
+| `scholia-thread-reply-function` | `limen-review-reply` |
+| `scholia-thread-popup-function` | `limen-review-popup` |
+
+A user turn's status, towards every agent session it was typed to, is the furthest along of its
+sends; an agent's turn has none. `limen-review-turn-statuses` lists them in order:
+
+| Status | Meaning |
+| --- | --- |
+| `queued` | written with a review send, not typed yet |
+| `typing` | its typing request is in flight |
+| `typed` | typed, its transcript not scanned since |
+| `unconfirmed` | the last scan missed it, or typing began before Emacs stopped |
+| `delivered` | the transcript holds its header in a user prompt |
+| `working` | delivered, and its agent is working on the prompt that carried it |
+| `answered` | an agent's turn follows it in the thread |
+
+The binding is the agent's herdr name under the session-table key `limen-review-binding-key`
+(`"review-agent"`). A root's `:review-agent` overrides it for its thread.
+
+Lisp interface: `limen-review-binding`, `limen-review-bind`, `limen-review-thread-agent`,
+`limen-review-agent-named`, `limen-review-resolve-agent`, `limen-review-receiver`,
+`limen-review-agent-receiver`, `limen-review-threads`, `limen-review-turn-status`,
+`limen-review-thread-status`, `limen-review-send-state`, `limen-review-send`,
+`limen-review-accept`, `limen-review-payload`, `limen-review-needle`, `limen-review-scan`,
+`limen-review-delivered-send`, `limen-review-note-reply`, `limen-review-popup`,
+`limen-review-popup-receivers`, `limen-review-reply`.
 
 ### limen-herdr.el
 
@@ -187,7 +253,7 @@ endpoint when there is one.
 
 | Hook | Called with | Returns |
 | --- | --- | --- |
-| `limen-hooks-event-functions` | the provider, the payload with `server` and `pane`, the session or nil, and the request | for `UserPromptSubmit`, a string added after the context block |
+| `limen-hooks-event-functions` | the provider, the payload with `server`, `pane` and `prompt_id`, the session or nil, and the request | for `UserPromptSubmit`, a string added after the context block; for `SessionStart`, one added after the skill |
 
 Join `limen-hooks-event-functions` through `limen-hooks-subscribe`, which also installs the events.
 
@@ -299,6 +365,12 @@ and `limen-inbox-option-section-map`, whose parent is the question map.
 | Command | Does |
 | --- | --- |
 | `limen-memex-live-mode` | redraw memex views of a conversation as its agent works |
+| `limen-memex-popup-next` | in a thread's transcript popup, show the next agent session the thread reached, wrapping to the newest; `]` |
+
+`limen-memex-popup-mode` is the buffer-local minor mode of a transcript popup, holding `]`.
+`limen-memex-thread-popup` opens one: memex's view of a session, filtered by
+`limen-memex-thread-filter` to the prompts carrying a thread's turn headers and everything after
+each up to the next prompt. It needs memex-view.
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -327,6 +399,15 @@ keys appear while `limen-message-context` is set.
 
 `C-p`, `C-n`, `up` and `down` pass to the completion menu while it is open.
 
+The thread composer, `limen-message-read-thread`, is a field under a review thread's root with the
+thread's last turns drawn above it, the last whole and the others previewed, each ruled in
+`limen-message-agent-rule` or `limen-message-user-rule`. Its draft is kept per thread root. Needs
+cera.
+
+| Command | Key in the composer | Does |
+| --- | --- | --- |
+| `limen-message-put-away-thread` | the field's cancel key | close the composer, keeping what was written as the thread's draft |
+
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `limen-message-context` | boolean | `nil` | show the agent's latest message above the field |
@@ -345,6 +426,7 @@ keys appear while `limen-message-context` is set.
 | `limen-message-message-gap` | natural number | `7` | pixels between shown messages |
 | `limen-message-history-limit` | natural number | `32` | sent messages kept per agent |
 | `limen-message-annotations` | `nil`, `point`, `region`, `file` or `session` | `nil` | scholia annotations a field starts carrying until `C-c C-a` picks a scope, which later fields keep |
+| `limen-message-thread-turns` | natural number | `3` | a thread's last turns the thread composer shows above the field |
 | `limen-message-rule` | string | `"┃"` | rule drawn left of a quoted message |
 | `limen-message-rule-offset` | natural number | `2` | pixels the rule stands off the pane's edge |
 | `limen-message-headroom` | natural number | `10` | pixels between the context and the input |
@@ -414,8 +496,12 @@ operations are offered over MCP, on the route `limen-herdr-mcp` gives a launched
 | `compile.list` | - | `compile list` | read | always | none |
 | `compile.read` | - | `compile read` | read | always | `name`: string, required |
 | `annotation.sessions` | - | `annotations sessions` | read | scholia loaded | none |
-| `annotation.list` | - | `annotations list` | read | scholia loaded | `session`, `path`: string; `limit`: integer |
+| `annotation.list` | - | `annotations list` | read | scholia loaded | `session`, `path`: string; `limit`: integer; `open`, `mine`: boolean |
+| `annotation.show` | - | `annotations show` | read | scholia loaded | `id`: string, required; `since`: string |
+| `annotation.reply` | - | `annotations reply` | write | scholia loaded | `id`, `text`: string, required |
+| `annotation.add` | - | `annotations add` | write | scholia loaded | `range`, `text`: string, required; `session`, `agent`: string |
 | `annotation.export` | - | `annotations export` | read | scholia loaded | `session`: string, required; `path`: string; `format`: `rustc`, `diff`, `integrate`, `compact` or `yaml` |
+| `review.start` | - | `review start` | write | scholia loaded | `session`, `agent`, `harness`: string |
 | `diff.open` | `diff_open` | - | write, deferred | `limen-editor-enable-diffs` | `old_path`, `new_path`, `contents`, `name`: string, required; `expected_tick`: integer |
 | `diff.close` | `diff_close` | - | write | `limen-editor-enable-diffs` | `name`: string, required |
 | `diff.close-all` | `diff_close-all` | - | write | `limen-editor-enable-diffs` | none |
@@ -523,12 +609,36 @@ limen compile read BUFFER
 
 ```
 limen annotations sessions
-limen annotations list [--session NAME] [--path PATH] [--limit N]
+limen annotations list [--session NAME] [--path PATH] [--limit N] [--open] [--mine]
+limen annotations show ID [--since ID]
+limen annotations reply ID TEXT
+limen annotations add [--session NAME] [--agent NAME] [--] FILE:LINE[-LINE] TEXT
 limen annotations export --session NAME [--path PATH] [--format rustc|diff|integrate]
 ```
 
-Read the `annotation.*` operations. Without scholia they answer `disabled_operation`, or
-`unknown_operation` when `limen-scholia` cannot load.
+| Subcommand | Operation | Does |
+| --- | --- | --- |
+| `sessions` | `annotation.sessions` | sessions with their project-confined file counts |
+| `list` | `annotation.list` | annotations of the visible sessions or `--session`; each record names its `thread` and `status`. `--open` keeps threads whose last turn is not an agent's, `--mine` threads bound or sent to the calling agent; either keeps every turn of a thread it selects |
+| `show` | `annotation.show` | the thread of a thread or turn id: `thread`, `reference`, `anchor`, `turns` (`id`, `author`, `author_kind`, `status`, `text`, `marked`) and `text`, the reference form with the named turn marked `▶`; `--since` keeps the turns after the one it names |
+| `reply` | `annotation.reply` | answer a thread or turn id: `id`, `thread`. From an agent, the turn is the agent's and recorded delivered to its session |
+| `add` | `annotation.add` | root a thread on whole lines of a project file: `id`, `session`, `file`, `line`. The session defaults to the one bound to the calling agent, else the project's; `--agent` names the agent the thread talks to. Text after `--` may start with `-` |
+| `export` | `annotation.export` | render a session through scholia's formatters |
+
+`--mine` needs a call from an agent. Without scholia these commands answer `disabled_operation`,
+or `unknown_operation` when `limen-scholia` cannot load.
+
+### limen review
+
+```
+limen review start [--session NAME] [--agent NAME | --harness KIND]
+```
+
+Write `review.start`: bind a scholia session, by default the project's, to a running Herdr agent,
+to a new agent of `--harness` named `review-` and the session, or without either to the calling agent. A
+harness without Limen's hooks installed is refused, and nothing is typed. The result holds
+`session`, `agent` (`name`, `server`, `terminal`) and `created`. Turns reach the agent only while
+`limen-review-mode` is on.
 
 ### limen projects
 
@@ -575,11 +685,11 @@ is non-nil.
 | --- | --- | --- |
 | `EMACSCLIENT` | `bin/limen` | client binary; default `emacsclient` |
 | `LIMEN_HOOK_TIMEOUT` | `limen hook` | seconds to wait for Emacs; default 3 |
-| `LIMEN_SESSION` | `limen hook` | the Limen session of a launched terminal; set by `limen-herdr-mode` |
+| `LIMEN_SESSION` | `limen hook`, every `limen` call | the Limen session of a launched terminal; set by `limen-herdr-mode` |
 | `LIMEN_PROVIDER` | the hooks extension | the harness name; set by `limen-herdr-mode` |
 | `LIMEN_COMMAND` | the hooks extension | the command the hooks extension runs; default `limen` |
 | `LIMEN_MCP_URL`, `LIMEN_MCP_TOKEN`, `LIMEN_MCP_SESSION` | Pi, Oh My Pi, Codex | the terminal's MCP route; set by `limen-herdr-mode` under `limen-herdr-mcp` |
-| `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET` | `limen hook` | the hc terminal the hook ran in (`tN`) and its core's socket |
+| `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET` | `limen hook`, every `limen` call | the hc terminal the hook or call ran in (`tN`) and its core's socket; a call without them, or from a pane no Herdr agent runs in, acts as the user |
 | `CLAUDE_CONFIG_DIR` | Emacs | Claude Code's configuration directory; default `~/.claude` |
 | `CODEX_HOME` | Emacs | Codex's directory; default `~/.codex` |
 | `PI_HOME`, `OMP_HOME` | Emacs | Pi's and Oh My Pi's directories; default `~/.pi`, `~/.omp` |
@@ -595,7 +705,8 @@ Codex reads its bearer token from `LIMEN_MCP_TOKEN`, which the launch arguments 
 
 Limen reads, and never writes, Claude Code's `sessions/*.json` for session names, the skill
 directories `skills/` under each harness directory and under `.claude/`, `.codex/`, `.pi/` or
-`.omp/` in the project, and the transcripts the hook payloads name.
+`.omp/` in the project, and the transcripts the hook payloads name, which `limen-review` searches
+with `rg`.
 
 ## Exit status
 
