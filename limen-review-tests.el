@@ -40,6 +40,8 @@ KEYS may set :status, :session, :path and :agent."
          (limen-review--panes (make-hash-table :test #'equal))
          (limen-review--receivers (make-hash-table :test #'equal))
          (limen-review--fallbacks (make-hash-table :test #'equal))
+         (limen-review--queue (make-hash-table :test #'equal))
+         (limen-review--busy (make-hash-table :test #'equal))
          (limen--sessions (make-hash-table :test #'eq)))
      (cl-letf (((symbol-function 'herdr-agent-get)
                 (lambda (&rest _) (error "Synchronous herdr-agent-get")))
@@ -443,6 +445,65 @@ writes to session review."
       (should (equal asked `((claude . ,limen-review--events))))
       (should-not (limen-review--hooked-harness-p "codex"))
       (should-not (limen-review--hooked-harness-p "bash")))))
+
+(defun limen-review-tests--queued (turn)
+  (limen-review--make-queued :session "review" :file "/src/a.el" :root "r"
+                             :turn turn :send-id (concat "send-" turn)
+                             :agent "reviewer"))
+
+(ert-deftest limen-review-queue-types-one-turn-per-idle-or-done-turn ()
+  (limen-review-tests--with-state
+    (let (typed)
+      (cl-letf (((symbol-function 'herdr-request-async) #'ignore)
+                ((symbol-function 'limen-review--type)
+                 (lambda (queued _agent receiver)
+                   (push (cons (limen-review-queued-turn queued)
+                               (limen-review-receiver-session-id receiver))
+                         typed)
+                   (puthash (limen-review-queued-agent queued) 'typing
+                            limen-review--busy))))
+        (limen-review--on-herdr-event limen-review-tests--socket "snapshot"
+                                      (limen-review-tests--entry "t7" "reviewer"
+                                                                 :status "working"))
+        (limen-review-tests--event "SessionStart" "s1")
+        (limen-review--queue-all (list (limen-review-tests--queued "a")
+                                       (limen-review-tests--queued "b")))
+        (limen-review--queue-all (list (limen-review-tests--queued "a")))
+        (should-not typed)
+        (should (= (length (gethash "reviewer" limen-review--queue)) 2))
+        (limen-review--on-herdr-event limen-review-tests--socket "status"
+                                      (limen-review-tests--entry "t7" "reviewer"))
+        (should (equal typed '(("a" . "s1"))))
+        (limen-review--settle "reviewer" t)
+        (limen-review--on-herdr-event limen-review-tests--socket "labels"
+                                      (limen-review-tests--entry "t7" "reviewer"))
+        (should (= (length typed) 1))
+        (limen-review--on-herdr-event limen-review-tests--socket "status"
+                                      (limen-review-tests--entry "t7" "reviewer"
+                                                                 :status "working"))
+        (limen-review--on-herdr-event limen-review-tests--socket "status"
+                                      (limen-review-tests--entry "t7" "reviewer"
+                                                                 :status "done"))
+        (should (equal (mapcar #'car typed) '("b" "a")))
+        (should-not (gethash "reviewer" limen-review--queue))))))
+
+(ert-deftest limen-review-queue-waits-for-an-agent-it-can-resolve ()
+  (limen-review-tests--with-state
+    (let (typed)
+      (cl-letf (((symbol-function 'herdr-request-async) #'ignore)
+                ((symbol-function 'limen-review--type)
+                 (lambda (queued &rest _)
+                   (push (limen-review-queued-turn queued) typed)
+                   (puthash (limen-review-queued-agent queued) 'typing
+                            limen-review--busy))))
+        (limen-review-tests--event "SessionStart" "s1")
+        (limen-review--queue-all (list (limen-review-tests--queued "a")))
+        (should-not (limen-review-resolve-agent "reviewer"))
+        (should-not typed)
+        (limen-review--on-herdr-event limen-review-tests--socket "created"
+                                      (limen-review-tests--entry "t7" "reviewer"
+                                                                 :status "idle"))
+        (should (equal typed '("a")))))))
 
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

@@ -69,8 +69,19 @@
                   (session-file file reply send))
 (declare-function scholia-export-turn-payload "ext:scholia-export"
                   (file thread turn &optional introduce))
+(declare-function scholia-db-make-id "ext:scholia-db" ())
+(declare-function scholia-db-make-annotation "ext:scholia-db"
+                  (id text beg end annotated-text &optional color position reply-to))
+(declare-function scholia-db-add-reply "ext:scholia-db" (session-file file reply))
+(declare-function scholia-db-update-send "ext:scholia-db"
+                  (session-file id send-id &rest fields))
+(declare-function scholia-session-default-name "ext:scholia-core" ())
+(declare-function herdr-request-async "ext:herdr-core"
+                  (method params callback &optional errback timeout))
 (declare-function scholia-thread-walk "ext:scholia-thread" (annotations function))
 (defvar herdr-agent-event-functions)
+(defvar herdr-socket-path)
+(defvar scholia-session-switch-hook)
 (defvar scholia-thread-status-function)
 (defvar scholia-review-send-function)
 (defvar limen-review-mode)
@@ -195,6 +206,13 @@ derived.")
 (defvar limen-review--queue (make-hash-table :test #'equal)
   "Typing queue from herdr agent name to its `limen-review-queued' list.")
 
+(defvar limen-review--busy (make-hash-table :test #'equal)
+  "Agents that may not be typed to now, from herdr agent name to a state.
+`typing' holds while a typing request is in flight, `ready' once the
+agent turned idle or done meanwhile, and `typed' after the request
+until the agent turns idle or done again, so each prompt carries one
+thread.")
+
 (defvar limen-review--prompts (make-hash-table :test #'equal)
   "Open prompts from (SESSION-ID . PROMPT-ID) to their `limen-review-prompt'.")
 
@@ -241,6 +259,24 @@ This is the review feature's member of `limen-calling-agent-functions'."
    :name name :server (car key) :terminal (cdr key)
    :status (alist-get 'agent_status entry)
    :harness (limen-review--string (alist-get 'agent entry))))
+
+(defconst limen-review--ready-statuses '("idle" "done")
+  "The herdr agent statuses in which an agent takes a typed turn.")
+
+(defun limen-review--ready-p (agent)
+  "Return non-nil when AGENT takes a typed turn now.
+It does when herdr reports it idle or done, or reports no status for
+its terminal."
+  (let ((status (limen-review--string (limen-review-agent-status agent))))
+    (or (null status) (member status limen-review--ready-statuses))))
+
+(defun limen-review--ready-in-p (name key)
+  "Return non-nil when the cache holds agent NAME ready in the pane KEY names."
+  (when-let* ((agent (limen-review-agent-named name)))
+    (and (equal (cons (limen-review-agent-server agent)
+                      (limen-review-agent-terminal agent))
+                key)
+         (limen-review--ready-p agent))))
 
 (defun limen-review--note-agent (key name entry)
   "Index agent NAME, which herdr ENTRY reports, in the pane KEY names."
@@ -289,9 +325,13 @@ did.  A restarted terminal drops what its hook events recorded."
         (limen-review--forget-pane key)
       (when (equal type "restarted")
         (remhash key limen-review--receivers))
-      (when-let* ((name (limen-review--string (alist-get 'name entry))))
-        (limen-review--note-agent key name entry))
-      (limen-review--note-fallback key entry))))
+      (let* ((name (limen-review--string (alist-get 'name entry)))
+             (was-ready (and name (limen-review--ready-in-p name key))))
+        (when name
+          (limen-review--note-agent key name entry))
+        (limen-review--note-fallback key entry)
+        (when (and name (not was-ready))
+          (limen-review--turned-ready name))))))
 
 (defun limen-review--known-servers ()
   "Return the key of herdr's own server and of every open session's server."
@@ -363,9 +403,9 @@ session resolves for its pane."
 
 (defun limen-review-resolve-agent (name)
   "Return the `limen-review-agent' herdr agent NAME runs as now, or nil.
-Nil leaves the turns waiting for NAME queued."
-  (ignore name)
-  (error "Not implemented"))
+Only the agent cache answers, so typing never waits on herdr; nil
+leaves the turns waiting for NAME queued (AD-22)."
+  (limen-review-agent-named name))
 
 ;;; Bindings
 
@@ -714,7 +754,8 @@ A turn of TURNS the store does not hold yet joins the stored ones."
 This is the value of `scholia-review-send-function': ENTRIES are files
 consed onto the user turns `scholia-thread-select-send' selected.  A
 turn already holding a review send to its agent keeps it, so a turn
-selected twice is queued once (AD-17).  Return the
+selected twice is queued once (AD-17).  The turns written join their
+agent's queue and type once it takes them.  Return the
 `limen-review-queued' turns written."
   (let ((session-file (scholia-session-file session))
         (binding (limen-review-binding session))
@@ -731,45 +772,202 @@ selected twice is queued once (AD-17).  Return the
                           (written (limen-review--queue-turn
                                     session file thread turn binding)))
                 (push written queued)))))))
-    (nreverse queued)))
+    (setq queued (nreverse queued))
+    (limen-review--queue-all queued)
+    queued))
+
+(defconst limen-review--typing-timeout 90
+  "Seconds a typing request waits for herdr.
+It stays above the 60 s herdr-core holds a send while a person's draft
+is unsent.")
+
+(defun limen-review--timestamp ()
+  "Return the moment this is called, as the ISO-8601 string sends record."
+  (format-time-string "%FT%T%z"))
+
+(defun limen-review--enqueue (queued)
+  "Add QUEUED to its agent's queue unless its send waits there already."
+  (let* ((name (limen-review-queued-agent queued))
+         (waiting (gethash name limen-review--queue)))
+    (unless (seq-find (lambda (other)
+                        (equal (limen-review-queued-send-id other)
+                               (limen-review-queued-send-id queued)))
+                      waiting)
+      (puthash name (append waiting (list queued)) limen-review--queue))))
+
+(defun limen-review--queue-all (queued)
+  "Add every QUEUED turn to its agent's queue and type where it may."
+  (mapc #'limen-review--enqueue queued)
+  (mapc #'limen-review--drain
+        (delete-dups (mapcar #'limen-review-queued-agent queued))))
 
 (defun limen-review-accept (session file root text)
-  "Write TEXT as a turn of thread ROOT on FILE in SESSION, queued.
-The turn and its queued send are written in one transaction, and the
-turn returned."
-  (ignore session file root text)
-  (error "Not implemented"))
+  "Write TEXT as the user's turn of thread ROOT on FILE in SESSION, queued.
+ROOT is the thread root's id, and the turn answers the thread's last
+turn.  The turn and its queued send for the thread's agent, the root's
+`:review-agent' or else SESSION's binding, are written in one
+transaction, and the turn is typed once the agent takes it (FR-7); a
+thread without an agent stores the turn alone.  Return the turn as
+stored."
+  (let* ((session-file (scholia-session-file session))
+         (thread (or (seq-find (lambda (thread)
+                                 (equal (scholia-db-annotation-id (car thread)) root))
+                               (limen-review-threads
+                                (limen-review--stored-turns session-file file)))
+                     (signal 'limen-invalid-arguments
+                             (list (format "Unknown thread %s" root)))))
+         (reply (scholia-db-make-annotation
+                 (scholia-db-make-id) text nil nil nil nil nil
+                 (scholia-db-annotation-id (car (last thread)))))
+         (name (limen-review-thread-agent (car thread) (limen-review-binding session))))
+    (if (not name)
+        (progn (scholia-db-add-reply session-file file reply)
+               reply)
+      (let* ((send (limen-review--queued-send name))
+             (stored (scholia-db-add-reply-with-send session-file file reply send)))
+        (limen-review--queue-all
+         (list (limen-review--make-queued
+                :session session :file file :root root
+                :turn (scholia-db-annotation-id stored)
+                :send-id (scholia-db-send-id send) :agent name)))
+        stored))))
 
 (defun limen-review--drain (name)
-  "Type the queued turns of agent NAME once it is idle or done.
-A turn types only while no other turn of NAME is typing."
-  (ignore name)
-  (error "Not implemented"))
+  "Type the next queued turn of agent NAME when it takes one.
+It does when no typing of NAME is in flight or awaiting its prompt, the
+agent cache knows NAME idle, done or without status, and its pane has
+a receiver session; otherwise the turns stay queued.  A turn whose send
+is no longer queued in the store is passed over."
+  (when-let* (((not (gethash name limen-review--busy)))
+              ((fboundp 'herdr-request-async))
+              (agent (limen-review-resolve-agent name))
+              ((limen-review--ready-p agent))
+              (receiver (limen-review-receiver (limen-review-agent-server agent)
+                                               (limen-review-agent-terminal agent))))
+    (while (and (gethash name limen-review--queue)
+                (not (gethash name limen-review--busy)))
+      (let ((queued (pop (gethash name limen-review--queue))))
+        (with-demoted-errors "Cannot type a review turn: %S"
+          (limen-review--type queued agent receiver))))))
+
+(defun limen-review--turned-ready (name)
+  "Let agent NAME, which just turned idle or done, type its next turn.
+A typing request still in flight lets it type once the request ends."
+  (when (limen-review--ready-p (limen-review-agent-named name))
+    (pcase (gethash name limen-review--busy)
+      ('typing (puthash name 'ready limen-review--busy))
+      ('ready nil)
+      (_ (remhash name limen-review--busy)
+         (limen-review--drain name)))))
+
+(defun limen-review--settle (name typed)
+  "End the typing request of agent NAME, TYPED when herdr took the text.
+The next turn types at once when the agent turned idle or done during
+the request, or after a TYPED turn when herdr reports no status for it;
+otherwise it waits until the agent turns idle or done again, so the
+prompt the request began carries one thread."
+  (let ((agent (limen-review-resolve-agent name)))
+    (cond ((eq (gethash name limen-review--busy) 'ready)
+           (remhash name limen-review--busy)
+           (limen-review--drain name))
+          ((or (null agent)
+               (null (limen-review--string (limen-review-agent-status agent))))
+           (remhash name limen-review--busy)
+           (when typed
+             (limen-review--drain name)))
+          (t (puthash name 'typed limen-review--busy)))))
+
+(defun limen-review--stored-send (thread id send-id)
+  "Return the send SEND-ID of the turn ID among THREAD's turns, or nil."
+  (when-let* ((turn (limen-review--turn-in thread id)))
+    (seq-find (lambda (send) (equal (scholia-db-send-id send) send-id))
+              (scholia-db-annotation-sends turn))))
 
 (defun limen-review--type (queued agent receiver)
-  "Mark QUEUED typing towards RECEIVER, then type it into AGENT.
-The mark naming RECEIVER's session id and transcript is written before
-the asynchronous request to AGENT's server."
-  (ignore queued agent receiver)
-  (error "Not implemented"))
+  "Type QUEUED into AGENT, marked typing towards RECEIVER first.
+AGENT is a `limen-review-agent' and RECEIVER the
+`limen-review-receiver' of its pane.  The payload is rendered against
+RECEIVER, the typing mark naming its session id and transcript is
+written, and only then is the asynchronous request sent to AGENT's
+server (AD-3, AD-23).  Nothing is typed for a send the store no longer
+holds queued.  Return non-nil when the request was sent."
+  (pcase-let* (((cl-struct limen-review-queued session file turn send-id
+                           (agent name))
+                queued)
+               (session-file (scholia-session-file session))
+               (thread (seq-find (lambda (thread) (limen-review--turn-in thread turn))
+                                 (limen-review-threads
+                                  (limen-review--stored-turns session-file file))))
+               (send (limen-review--stored-send thread turn send-id)))
+    (when (and send (eq (limen-review-send-state send) 'queued))
+      (let ((text (limen-review-payload session file thread
+                                        (limen-review--turn-in thread turn)
+                                        receiver send-id)))
+        (when (scholia-db-update-send
+               session-file turn send-id
+               :typing (limen-review--timestamp) :agent name
+               :session-id (limen-review-receiver-session-id receiver)
+               :transcript (limen-review-receiver-transcript receiver))
+          (puthash name 'typing limen-review--busy)
+          (let ((herdr-socket-path (limen-review-agent-server agent)))
+            (herdr-request-async
+             "terminal.send"
+             `((terminal . ,(limen-review-agent-terminal agent)) (text . ,text))
+             (lambda (_result) (limen-review--typed queued))
+             (lambda (condition) (limen-review--type-failed queued condition))
+             limen-review--typing-timeout))
+          t)))))
 
 (defun limen-review--typed (queued)
-  "Record QUEUED's send as typed and index it for delivery."
-  (ignore queued)
-  (error "Not implemented"))
+  "Record QUEUED's send typed and let its agent type its next turn."
+  (scholia-db-update-send (scholia-session-file (limen-review-queued-session queued))
+                          (limen-review-queued-turn queued)
+                          (limen-review-queued-send-id queued)
+                          :typed (limen-review--timestamp))
+  (limen-review--settle (limen-review-queued-agent queued) t))
 
 (defun limen-review--type-failed (queued condition)
-  "Leave QUEUED's send unconfirmed after the typing request failed.
-CONDITION is the error the request reported."
-  (ignore queued condition)
-  (error "Not implemented"))
+  "Leave QUEUED's send typing after its request failed with CONDITION.
+The turn reads unconfirmed until a scan finds it or the user resends
+it; it is never typed again on its own (AD-3)."
+  (message "Typing review turn %s to %s failed: %s"
+           (limen-review-queued-turn queued) (limen-review-queued-agent queued)
+           (error-message-string condition))
+  (limen-review--settle (limen-review-queued-agent queued) nil))
 
 (defun limen-review--rebuild (session)
-  "Rebuild the queue and delivery index of scholia SESSION from its sends.
-Only queued sends join the queue; a typing mark without a typed one
-indexes as unconfirmed."
-  (ignore session)
-  (error "Not implemented"))
+  "Rebuild the typing queue of scholia SESSION from its sends.
+Only a queued send without a typing mark joins the queue, for the
+thread's agent; a send typing, typed or delivered, or one review did
+not make, never does (TR-3).  The agents queued for type where they may."
+  (let ((session-file (scholia-session-file session))
+        (binding (limen-review-binding session))
+        queued)
+    (dolist (file (scholia-db-files session-file))
+      (dolist (thread (limen-review-threads
+                       (limen-review--stored-turns session-file file)))
+        (let ((root (car thread)))
+          (dolist (turn thread)
+            (dolist (send (scholia-db-annotation-sends turn))
+              (when-let* (((eq (limen-review-send-state send) 'queued))
+                          (name (or (limen-review-thread-agent root binding)
+                                    (scholia-db-send-agent send))))
+                (push (limen-review--make-queued
+                       :session session :file file
+                       :root (scholia-db-annotation-id root)
+                       :turn (scholia-db-annotation-id turn)
+                       :send-id (scholia-db-send-id send) :agent name)
+                      queued)))))))
+    (limen-review--queue-all (nreverse queued))))
+
+(defun limen-review--rebuild-current ()
+  "Rebuild the typing queue of the session scholia switched to."
+  (limen-review--rebuild (scholia-session-default-name)))
+
+(defun limen-review--rebuild-all ()
+  "Rebuild the typing queue of every scholia session."
+  (when (and (featurep 'scholia-session) (featurep 'scholia-db))
+    (mapc #'limen-review--rebuild (scholia-session-list))))
 
 (defun limen-review-resend (session turn)
   "Scan for TURN of SESSION again and type it only when still absent."
@@ -838,13 +1036,18 @@ RECEIVER did not open; adding is idempotent per session and prompt."
 (defun limen-review--on-event (provider payload _session _context)
   "Handle PROVIDER's hook PAYLOAD for the review feature.
 `SessionStart', `UserPromptSubmit' and `Stop' record the session they
-name as the latest receiver of their pane; other events return at once."
+name as the latest receiver of their pane, and a `SessionStart' lets the
+pane's agent type a turn that waited for a receiver; other events
+return at once."
   (pcase (alist-get 'hook_event_name payload)
     ((or "SessionStart" "UserPromptSubmit" "Stop")
      (when-let* ((pane (limen-review--string (alist-get 'pane payload)))
                  (server (limen-server-key (alist-get 'server payload)))
                  (receiver (limen-review--event-receiver provider payload)))
-       (limen-review--note-receiver server pane receiver))))
+       (limen-review--note-receiver server pane receiver)
+       (when-let* (((equal (alist-get 'hook_event_name payload) "SessionStart"))
+                   (name (gethash (cons server pane) limen-review--panes)))
+         (limen-review--drain name)))))
   nil)
 
 ;;; Views
@@ -868,19 +1071,22 @@ This is the value of `scholia-thread-reply-function'."
 ;;; Activation
 
 (defun limen-review--enable ()
-  "Install the review feature's events and fill its agent cache."
+  "Install the review feature's events, rebuild its queue, fill its cache."
   (add-hook 'herdr-agent-event-functions #'limen-review--on-herdr-event)
   (add-hook 'limen-calling-agent-functions #'limen-review--cached-agent-name)
   (limen-hooks-subscribe "review-threads" :events limen-review--events
                          :function #'limen-review--on-event)
+  (add-hook 'scholia-session-switch-hook #'limen-review--rebuild-current)
   (setq scholia-thread-status-function #'limen-review-thread-status
         scholia-review-send-function #'limen-review-send)
+  (limen-review--rebuild-all)
   (limen-review--seed-agents))
 
 (defun limen-review--disable ()
   "Remove what `limen-review--enable' installed and clear the caches."
   (remove-hook 'herdr-agent-event-functions #'limen-review--on-herdr-event)
   (remove-hook 'limen-calling-agent-functions #'limen-review--cached-agent-name)
+  (remove-hook 'scholia-session-switch-hook #'limen-review--rebuild-current)
   (limen-hooks-unsubscribe "review-threads")
   (when (and (boundp 'scholia-thread-status-function)
              (eq scholia-thread-status-function #'limen-review-thread-status))
@@ -889,7 +1095,8 @@ This is the value of `scholia-thread-reply-function'."
              (eq scholia-review-send-function #'limen-review-send))
     (setq scholia-review-send-function nil))
   (dolist (table (list limen-review--agents limen-review--panes
-                       limen-review--receivers limen-review--fallbacks))
+                       limen-review--receivers limen-review--fallbacks
+                       limen-review--queue limen-review--busy))
     (clrhash table)))
 
 ;;;###autoload
@@ -898,10 +1105,11 @@ This is the value of `scholia-thread-reply-function'."
 Enabling subscribes the session, prompt and stop hook events, which asks
 once per provider where they are missing after the current command,
 follows herdr's agent events, asks every known herdr server for its
-agents, gives scholia each turn's status and takes over what a bound
-session sends.  Disabling removes the events nothing else still needs,
-takes the status and the sending back and forgets the agents and their
-receiver sessions."
+agents, gives scholia each turn's status, takes over what a bound
+session sends and queues every turn queued in a session for typing,
+again on each session switch.  Disabling removes the events nothing
+else still needs, takes the status and the sending back and forgets the
+agents, their receiver sessions and the queue."
   :global t
   :group 'limen-review
   (if limen-review-mode

@@ -157,10 +157,11 @@
                                                  nil nil (scholia-db-annotation-id root))
                      "reviewer" "s1" "p1")))
            (entries (lambda ()
-                      (scholia-thread-select-send
-                       session-file
-                       (list (cons file (scholia-db-record-annotations
-                                         (scholia-db-record session-file file))))))))
+                      (let ((scholia-review-send-function #'limen-review-send))
+                        (scholia-thread-select-send
+                         session-file
+                         (list (cons file (scholia-db-record-annotations
+                                           (scholia-db-record session-file file)))))))))
       (ignore answer)
       (scholia-db-set-session-value session-file "review-agent" "reviewer")
       (limen-review-send "review" (funcall entries))
@@ -197,6 +198,285 @@
             (limen-review-mode -1)
             (should-not scholia-review-send-function))
         (limen-review-mode -1)))))
+
+(defvar herdr-socket-path)
+(defvar scholia-session-switch-hook)
+(defvar scholia-session)
+
+(defconst limen-review-tests--socket "/tmp/alpha.sock")
+
+(defvar limen-review-tests--typed nil
+  "Typing requests made, newest first.
+Each is (SOCKET METHOD PARAMS CALLBACK ERRBACK TIMEOUT).")
+
+(defmacro limen-review-tests--typing (&rest body)
+  "Run BODY with empty review state, recording typing requests.
+Every synchronous herdr call fails (TR-6)."
+  (declare (indent 0) (debug (body)))
+  `(let ((limen-review--agents (make-hash-table :test #'equal))
+         (limen-review--panes (make-hash-table :test #'equal))
+         (limen-review--receivers (make-hash-table :test #'equal))
+         (limen-review--fallbacks (make-hash-table :test #'equal))
+         (limen-review--queue (make-hash-table :test #'equal))
+         (limen-review--busy (make-hash-table :test #'equal))
+         (limen-review-tests--typed nil))
+     (cl-letf (((symbol-function 'herdr-request)
+                (lambda (&rest _) (error "Synchronous herdr-request")))
+               ((symbol-function 'herdr-agent-get)
+                (lambda (&rest _) (error "Synchronous herdr-agent-get")))
+               ((symbol-function 'herdr-agent-status)
+                (lambda (&rest _) (error "Synchronous herdr-agent-status")))
+               ((symbol-function 'herdr-request-async)
+                (lambda (method params callback &optional errback timeout)
+                  (push (list herdr-socket-path method params callback errback timeout)
+                        limen-review-tests--typed))))
+       ,@body)))
+
+(defun limen-review-tests--agent (status &optional terminal name)
+  "Report herdr agent NAME in TERMINAL with STATUS, nil for none."
+  (limen-review--on-herdr-event
+   limen-review-tests--socket "status"
+   `((terminal_id . ,(or terminal "t7")) (name . ,(or name "reviewer"))
+     (agent . "claude") (agent_status . ,status) (cwd . "/src/project"))))
+
+(defun limen-review-tests--session-start (session-id &optional pane)
+  "Report a SessionStart of receiver SESSION-ID in PANE."
+  (limen-review--on-event
+   "claude"
+   `((hook_event_name . "SessionStart") (session_id . ,session-id)
+     (transcript_path . ,(format "/transcripts/%s.jsonl" session-id))
+     (server . ,limen-review-tests--socket) (pane . ,(or pane "t7")))
+   nil nil))
+
+(defun limen-review-tests--text (request)
+  "Return the text typing REQUEST carries."
+  (alist-get 'text (nth 2 request)))
+
+(defun limen-review-tests--state (session-file file id)
+  "Return the states of the review sends turn ID of FILE holds."
+  (mapcar #'limen-review-send-state
+          (limen-review-tests--review-sends session-file file id)))
+
+(defun limen-review-tests--bound (session-file &optional name)
+  "Bind the session in SESSION-FILE to agent NAME, reviewer by default."
+  (scholia-db-set-session-value session-file "review-agent" (or name "reviewer")))
+
+(ert-deftest limen-review-accept-types-a-turn-once-the-agent-turns-idle ()
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (let* ((session-file (scholia-session-file "review"))
+             (root (scholia-db-add-root session-file file 1 2 "Why alpha?")))
+        (limen-review-tests--bound session-file)
+        (limen-review-tests--agent "working")
+        (limen-review-tests--session-start "s1")
+        (let* ((turn (limen-review-accept "review" file
+                                          (scholia-db-annotation-id root) "And beta?"))
+               (id (scholia-db-annotation-id turn)))
+          (should (equal (scholia-db-annotation-reply-to turn)
+                         (scholia-db-annotation-id root)))
+          (should-not limen-review-tests--typed)
+          (should (equal (limen-review-tests--state session-file file id) '(queued)))
+          (limen-review-tests--agent "idle")
+          (should (= (length limen-review-tests--typed) 1))
+          (pcase-let ((`(,socket ,method ,params ,callback ,_errback ,timeout)
+                       (car limen-review-tests--typed)))
+            (should (equal socket (limen-server-key limen-review-tests--socket)))
+            (should (equal method "terminal.send"))
+            (should (equal (alist-get 'terminal params) "t7"))
+            (should (string-match-p (regexp-quote (format "[%s] And beta?" id))
+                                    (alist-get 'text params)))
+            (should (string-match-p "Review session review" (alist-get 'text params)))
+            (should (> timeout 60))
+            (let ((send (car (limen-review-tests--review-sends session-file file id))))
+              (should (eq (limen-review-send-state send) 'typing))
+              (should (equal (scholia-db-send-agent send) "reviewer"))
+              (should (equal (scholia-db-send-session-id send) "s1"))
+              (should (equal (scholia-db-send-transcript send) "/transcripts/s1.jsonl")))
+            (funcall callback '((status . "working"))))
+          (should (equal (limen-review-tests--state session-file file id) '(typed)))
+          (limen-review-tests--agent "working")
+          (limen-review-tests--agent "idle")
+          (should (= (length limen-review-tests--typed) 1)))))))
+
+(ert-deftest limen-review-rebuild-types-queued-turns-once-and-never-typing-ones ()
+  (limen-review-tests--with-store file
+    (let* ((session-file (scholia-session-file "review"))
+           (root (scholia-db-add-root session-file file 1 1 "Why alpha?"))
+           (other (scholia-db-add-root session-file file 3 3 "And gamma?"))
+           (typing (limen-review-tests--reply
+                    session-file file other "Still there?"
+                    (append (scholia-db-make-send :kind 'agent :agent "reviewer"
+                                                  :session-id "s1")
+                            '(:queued "q" :typing "t"))))
+           queued)
+      (limen-review-tests--bound session-file)
+      (limen-review-tests--typing
+        (limen-review-tests--agent "working")
+        (setq queued (scholia-db-annotation-id
+                      (limen-review-accept "review" file
+                                           (scholia-db-annotation-id root) "And beta?")))
+        (should-not limen-review-tests--typed))
+      (limen-review-tests--typing
+        (limen-review-tests--session-start "s1")
+        (limen-review--rebuild "review")
+        (limen-review--rebuild "review")
+        (should (= (length (gethash "reviewer" limen-review--queue)) 1))
+        (should-not limen-review-tests--typed)
+        (limen-review-tests--agent "idle")
+        (should (= (length limen-review-tests--typed) 1))
+        (should (string-match-p (regexp-quote (format "[%s] And beta?" queued))
+                                (limen-review-tests--text
+                                 (car limen-review-tests--typed))))
+        (funcall (nth 3 (car limen-review-tests--typed)) nil)
+        (limen-review--rebuild "review")
+        (limen-review-tests--agent "working")
+        (limen-review-tests--agent "idle")
+        (should (= (length limen-review-tests--typed) 1))
+        (should (equal (limen-review-tests--state session-file file queued) '(typed)))
+        (should (equal (limen-review-tests--state
+                        session-file file (scholia-db-annotation-id typing))
+                       '(typing)))))))
+
+(ert-deftest limen-review-root-agent-overrides-the-session-binding ()
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (let* ((session-file (scholia-session-file "review"))
+             (root (scholia-db-add-root session-file file 1 1 "Why alpha?"
+                                        :review-agent "other")))
+        (limen-review-tests--bound session-file)
+        (limen-review-tests--agent "idle" "t7" "reviewer")
+        (limen-review-tests--agent "idle" "t8" "other")
+        (limen-review-tests--session-start "s1" "t7")
+        (limen-review-tests--session-start "s2" "t8")
+        (let ((id (scholia-db-annotation-id
+                   (limen-review-accept "review" file
+                                        (scholia-db-annotation-id root) "And beta?"))))
+          (should (= (length limen-review-tests--typed) 1))
+          (should (equal (alist-get 'terminal (nth 2 (car limen-review-tests--typed)))
+                         "t8"))
+          (let ((send (car (limen-review-tests--review-sends session-file file id))))
+            (should (equal (scholia-db-send-agent send) "other"))
+            (should (equal (scholia-db-send-session-id send) "s2"))))))))
+
+(ert-deftest limen-review-turns-wait-for-a-known-agent-and-a-receiver ()
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (let* ((session-file (scholia-session-file "review"))
+             (root (scholia-db-add-root session-file file 1 1 "Why alpha?"))
+             (first (progn (limen-review-tests--bound session-file)
+                           (limen-review-accept "review" file
+                                                (scholia-db-annotation-id root)
+                                                "And beta?"))))
+        (should-not (limen-review-resolve-agent "reviewer"))
+        (let ((second (limen-review-accept "review" file
+                                           (scholia-db-annotation-id root) "Gamma?")))
+          (should-not limen-review-tests--typed)
+          (limen-review-tests--agent nil)
+          (should-not limen-review-tests--typed)
+          (should (equal (limen-review-tests--state
+                          session-file file (scholia-db-annotation-id second))
+                         '(queued)))
+          (limen-review-tests--session-start "s1")
+          (should (= (length limen-review-tests--typed) 1))
+          (should (equal (limen-review-tests--state
+                          session-file file (scholia-db-annotation-id second))
+                         '(queued)))
+          (funcall (nth 3 (car limen-review-tests--typed)) nil)
+          (should (= (length limen-review-tests--typed) 2))
+          (should (string-match-p "Gamma\\?" (limen-review-tests--text
+                                              (car limen-review-tests--typed))))
+          (should-not (string-match-p "Review session"
+                                      (limen-review-tests--text
+                                       (car limen-review-tests--typed))))
+          (ignore first))))))
+
+(ert-deftest limen-review-types-one-thread-per-prompt ()
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (let* ((session-file (scholia-session-file "review"))
+             (one (scholia-db-add-root session-file file 1 1 "Why alpha?"))
+             (two (scholia-db-add-root session-file file 3 3 "And gamma?")))
+        (limen-review-tests--bound session-file)
+        (limen-review-tests--agent "idle")
+        (limen-review-tests--session-start "s1")
+        (limen-review-accept "review" file (scholia-db-annotation-id one) "First")
+        (let ((second (scholia-db-annotation-id
+                       (limen-review-accept "review" file
+                                            (scholia-db-annotation-id two) "Second"))))
+          (should (= (length limen-review-tests--typed) 1))
+          (funcall (nth 3 (car limen-review-tests--typed)) nil)
+          (should (= (length limen-review-tests--typed) 1))
+          (limen-review-tests--agent "working")
+          (should (= (length limen-review-tests--typed) 1))
+          (limen-review-tests--agent "done")
+          (should (= (length limen-review-tests--typed) 2))
+          (should (string-match-p "\\] Second" (limen-review-tests--text
+                                                (car limen-review-tests--typed))))
+          (funcall (nth 4 (car limen-review-tests--typed))
+                   '(herdr-error "Timed out"))
+          (should (equal (limen-review-tests--state session-file file second)
+                         '(typing)))
+          (limen-review-tests--agent "idle")
+          (should (= (length limen-review-tests--typed) 2)))))))
+
+(ert-deftest limen-review-legacy-sends-type-nothing-once-bound ()
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (let* ((session-file (scholia-session-file "review"))
+             (root (scholia-db-add-root session-file file 1 1 "Why alpha?")))
+        (scholia-db-add-send-batch session-file (list (scholia-db-annotation-id root))
+                                   (scholia-db-make-send :kind 'agent :target "t7"))
+        (limen-review-tests--bound session-file)
+        (limen-review-tests--agent "idle")
+        (limen-review-tests--session-start "s1")
+        (limen-review--rebuild "review")
+        (should-not (let ((scholia-review-send-function #'limen-review-send))
+                      (scholia-thread-select-send
+                       session-file
+                       (list (cons file (scholia-db-record-annotations
+                                         (scholia-db-record session-file file)))))))
+        (should-not limen-review-tests--typed)))))
+
+(ert-deftest limen-review-mode-rebuilds-the-queue-on-enable-and-switch ()
+  (limen-review-tests--with-store file
+    (let ((limen-hooks--subscriptions nil)
+          (limen-hooks-event-functions nil)
+          (herdr-agent-event-functions nil)
+          (scholia-session-switch-hook nil)
+          (scholia-review-send-function nil)
+          (session-file (scholia-session-file "review"))
+          id)
+      (limen-review-tests--typing
+        (let ((root (scholia-db-add-root session-file file 1 1 "Why alpha?")))
+          (limen-review-tests--bound session-file)
+          (setq id (scholia-db-annotation-id
+                    (limen-review-accept "review" file
+                                         (scholia-db-annotation-id root) "And beta?")))))
+      (limen-review-tests--typing
+        (cl-letf (((symbol-function 'limen-hooks-request-install) #'ignore)
+                  ((symbol-function 'limen-hooks--remove-groups) #'ignore)
+                  ((symbol-function 'herdr-server-key)
+                   (lambda () (limen-server-key limen-review-tests--socket)))
+                  ((symbol-function 'herdr-agent-list-async) #'ignore))
+          (unwind-protect
+              (progn
+                (limen-review-mode 1)
+                (should (memq #'limen-review--rebuild-current scholia-session-switch-hook))
+                (should (= (length (gethash "reviewer" limen-review--queue)) 1))
+                (clrhash limen-review--queue)
+                (let ((scholia-session "review"))
+                  (run-hooks 'scholia-session-switch-hook))
+                (should (= (length (gethash "reviewer" limen-review--queue)) 1))
+                (limen-review-tests--session-start "s1")
+                (limen-review-tests--agent "idle")
+                (should (= (length limen-review-tests--typed) 1))
+                (should (equal (limen-review-tests--state session-file file id)
+                               '(typing)))
+                (limen-review-mode -1)
+                (should-not (memq #'limen-review--rebuild-current
+                                  scholia-session-switch-hook))
+                (should (= (hash-table-count limen-review--queue) 0)))
+            (limen-review-mode -1)))))))
 
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here
