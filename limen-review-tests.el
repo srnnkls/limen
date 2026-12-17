@@ -6,6 +6,7 @@
 
 (defvar herdr-agent-event-functions)
 (defvar herdr-socket-path)
+(defvar scholia-thread-status-function)
 
 (defconst limen-review-tests--socket "/tmp/alpha.sock")
 
@@ -227,6 +228,103 @@ KEYS may set :status, :session, :path and :agent."
         (should (equal (limen-calling-agent-name agent) "reviewer"))
         (should (equal (limen-calling-agent-server agent) server))
         (should (equal (limen-calling-agent-pane agent) "t7"))))))
+
+(defmacro limen-review-tests--with-plists (&rest body)
+  "Run BODY with scholia turns and their sends read as plists."
+  (declare (indent 0) (debug (body)))
+  `(cl-letf (((symbol-function 'scholia-db-annotation-id)
+              (lambda (turn) (plist-get turn :id)))
+             ((symbol-function 'scholia-db-annotation-author-kind)
+              (lambda (turn) (or (plist-get turn :author-kind) 'user)))
+             ((symbol-function 'scholia-db-annotation-sends)
+              (lambda (turn) (plist-get turn :sends)))
+             ((symbol-function 'scholia-db-send-review-p)
+              (lambda (send) (and (plist-get send :queued) t)))
+             ((symbol-function 'scholia-db-send-typing)
+              (lambda (send) (plist-get send :typing)))
+             ((symbol-function 'scholia-db-send-typed)
+              (lambda (send) (plist-get send :typed)))
+             ((symbol-function 'scholia-db-send-delivered)
+              (lambda (send) (plist-get send :delivered)))
+             ((symbol-function 'scholia-db-send-session-id)
+              (lambda (send) (plist-get send :session-id))))
+     ,@body))
+
+(defconst limen-review-tests--now "2026-12-17T12:00:00+0100")
+
+(defun limen-review-tests--send (state &optional session)
+  "Return a review send that reached STATE, typed into SESSION."
+  (let ((now limen-review-tests--now))
+    (append (list :send-id (format "send-%s" state) :queued now)
+            (and session (list :session-id session :transcript "/t.jsonl"))
+            (and (memq state '(typing typed delivered)) (list :typing now))
+            (and (memq state '(typed delivered)) (list :typed now))
+            (and (eq state 'delivered) (list :delivered now)))))
+
+(ert-deftest limen-review-send-state-is-the-last-state-a-send-reached ()
+  (limen-review-tests--with-plists
+    (should (eq (limen-review-send-state '(:at "x" :kind agent)) 'legacy))
+    (dolist (state limen-review-send-states)
+      (should (eq (limen-review-send-state (limen-review-tests--send state "s1"))
+                  state)))))
+
+(ert-deftest limen-review-turn-status-follows-sends-per-receiver ()
+  (limen-review-tests--with-plists
+    (let ((typed `(:id "b" :sends (,(limen-review-tests--send 'typed "s1"))))
+          (queued `(:id "c" :sends (,(limen-review-tests--send 'queued)))))
+      (should-not (limen-review-turn-status '(:id "a") nil))
+      (should (eq (limen-review-turn-status typed nil) 'typed))
+      (should (eq (limen-review-turn-status typed "s1") 'typed))
+      (should-not (limen-review-turn-status typed "s2"))
+      (should (eq (limen-review-turn-status queued "s2") 'queued))
+      (should (eq (limen-review-turn-status
+                   `(:id "d" :sends (,(limen-review-tests--send 'typing "s1")))
+                   "s1")
+                  'typing))
+      (should (eq (limen-review-turn-status
+                   `(:id "e" :sends (,(limen-review-tests--send 'delivered "s1")))
+                   nil)
+                  'delivered)))))
+
+(ert-deftest limen-review-turn-status-reads-a-legacy-send-as-delivered ()
+  (limen-review-tests--with-plists
+    (should (eq (limen-review-turn-status
+                 '(:id "a" :sends ((:at "x" :kind agent :target "t1"))) "s1")
+                'delivered))
+    (should (eq (limen-review-turn-status
+                 `(:id "a" :sends ((:at "x" :kind agent)
+                                   ,(limen-review-tests--send 'typed "s1")))
+                 nil)
+                'delivered))))
+
+(ert-deftest limen-review-turn-status-is-answered-once-an-agent-turn-follows ()
+  (limen-review-tests--with-plists
+    (let ((turn `(:id "a" :sends (,(limen-review-tests--send 'delivered "s1"))))
+          (answer `(:id "b" :author-kind agent
+                        :sends (,(limen-review-tests--send 'delivered "s1"))))
+          (user '(:id "c")))
+      (should (eq (limen-review-turn-status turn nil (list user answer)) 'answered))
+      (should (eq (limen-review-turn-status turn nil (list user)) 'delivered))
+      (should-not (limen-review-turn-status answer nil))
+      (should-not (limen-review-turn-status user nil (list answer))))))
+
+(ert-deftest limen-review-mode-sets-the-thread-status-function ()
+  (let ((limen-hooks--subscriptions nil)
+        (limen-hooks-event-functions nil)
+        (herdr-agent-event-functions nil)
+        (scholia-thread-status-function nil))
+    (limen-review-tests--with-state
+      (cl-letf (((symbol-function 'limen-hooks-request-install) #'ignore)
+                ((symbol-function 'limen-hooks--remove-groups) #'ignore)
+                ((symbol-function 'herdr-agent-list-async) #'ignore))
+        (unwind-protect
+            (progn
+              (limen-review-mode 1)
+              (should (eq scholia-thread-status-function
+                          #'limen-review-thread-status))
+              (limen-review-mode -1)
+              (should-not scholia-thread-status-function))
+          (limen-review-mode -1))))))
 
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here
