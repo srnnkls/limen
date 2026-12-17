@@ -211,9 +211,8 @@
   "Typing requests made, newest first.
 Each is (SOCKET METHOD PARAMS CALLBACK ERRBACK TIMEOUT).")
 
-(defmacro limen-review-tests--typing (&rest body)
-  "Run BODY with empty review state, recording typing requests.
-Every synchronous herdr call fails (TR-6)."
+(defmacro limen-review-tests--fresh (&rest body)
+  "Run BODY with empty review state."
   (declare (indent 0) (debug (body)))
   `(let ((limen-review--agents (make-hash-table :test #'equal))
          (limen-review--panes (make-hash-table :test #'equal))
@@ -227,19 +226,26 @@ Every synchronous herdr call fails (TR-6)."
          (limen-review--missed (make-hash-table :test #'equal))
          (limen-review--prompts (make-hash-table :test #'equal))
          (limen-review--carried (make-hash-table :test #'equal))
-         (limen-review--indexed nil)
-         (limen-review-tests--typed nil))
-     (cl-letf (((symbol-function 'herdr-request)
-                (lambda (&rest _) (error "Synchronous herdr-request")))
-               ((symbol-function 'herdr-agent-get)
-                (lambda (&rest _) (error "Synchronous herdr-agent-get")))
-               ((symbol-function 'herdr-agent-status)
-                (lambda (&rest _) (error "Synchronous herdr-agent-status")))
-               ((symbol-function 'herdr-request-async)
-                (lambda (method params callback &optional errback timeout)
-                  (push (list herdr-socket-path method params callback errback timeout)
-                        limen-review-tests--typed))))
-       ,@body)))
+         (limen-review--indexed nil))
+     ,@body))
+
+(defmacro limen-review-tests--typing (&rest body)
+  "Run BODY with empty review state, recording typing requests.
+Every synchronous herdr call fails (TR-6)."
+  (declare (indent 0) (debug (body)))
+  `(limen-review-tests--fresh
+     (let ((limen-review-tests--typed nil))
+       (cl-letf (((symbol-function 'herdr-request)
+                  (lambda (&rest _) (error "Synchronous herdr-request")))
+                 ((symbol-function 'herdr-agent-get)
+                  (lambda (&rest _) (error "Synchronous herdr-agent-get")))
+                 ((symbol-function 'herdr-agent-status)
+                  (lambda (&rest _) (error "Synchronous herdr-agent-status")))
+                 ((symbol-function 'herdr-request-async)
+                  (lambda (method params callback &optional errback timeout)
+                    (push (list herdr-socket-path method params callback errback timeout)
+                          limen-review-tests--typed))))
+         ,@body))))
 
 (defun limen-review-tests--agent (status &optional terminal name)
   "Report herdr agent NAME in TERMINAL with STATUS, nil for none."
@@ -1181,6 +1187,406 @@ widening shows all, and the step key goes to the older receiver."
         (dolist (buffer (buffer-list))
           (when (eq (buffer-local-value 'major-mode buffer) 'memex-session-mode)
             (kill-buffer buffer)))))))
+
+;;; End to end
+
+(require 'herdr-agent)
+(require 'limen-hooks)
+(require 'scholia-herdr)
+
+(cl-defstruct (limen-review-tests--herdr
+               (:constructor limen-review-tests--make-herdr)
+               (:copier nil))
+  "A fake herdr-core server answering on a local socket.
+TERMINALS maps each terminal address to its record, REQUESTS holds
+every request taken as (METHOD . PARAMS), newest first, and HELD the
+connections whose `terminal.send' goes unanswered while HOLD is set.
+HANDLED counts the herdr events Emacs ran `herdr-agent-event-functions'
+for, and SUBSCRIPTION is Emacs's event connection."
+  socket terminals requests subscribers (seq 0) (handled 0) hold held subscription)
+
+(defun limen-review-tests--transcript-path (session)
+  "Return the transcript file of receiver SESSION, in the scratch home."
+  (expand-file-name (concat session ".jsonl") (getenv "HOME")))
+
+(defun limen-review-tests--herdr-terminal (address name session)
+  "Return herdr-core's record of terminal ADDRESS running Claude as NAME, idle.
+Its labels name receiver SESSION, as Claude's hook sets them."
+  `((address . ,address) (name . ,name) (argv . ["claude"])
+    (labels . ((name . ,name) (session.id . ,session)
+               (session.path . ,(limen-review-tests--transcript-path session))))
+    (status . ((state . "idle") (app . "claude")))))
+
+(defun limen-review-tests--herdr-answer (connection id result)
+  "Answer CONNECTION's request ID with RESULT."
+  (process-send-string
+   connection (concat (json-serialize `((id . ,id) (result . ,result))) "\n")))
+
+(defun limen-review-tests--herdr-take (herdr connection line)
+  "Record the request LINE CONNECTION sent HERDR and answer it."
+  (let* ((request (json-parse-string line :object-type 'alist :array-type 'list
+                                     :null-object nil :false-object nil))
+         (id (alist-get 'id request))
+         (method (alist-get 'method request))
+         (terminals (vconcat (mapcar #'cdr (limen-review-tests--herdr-terminals herdr)))))
+    (push (cons method (alist-get 'params request))
+          (limen-review-tests--herdr-requests herdr))
+    (pcase method
+      ("terminal.list"
+       (limen-review-tests--herdr-answer connection id `((terminals . ,terminals))))
+      ("events.subscribe"
+       (push connection (limen-review-tests--herdr-subscribers herdr))
+       (limen-review-tests--herdr-answer
+        connection id `((seq . ,(limen-review-tests--herdr-seq herdr))
+                        (terminals . ,terminals))))
+      ("terminal.send"
+       (if (limen-review-tests--herdr-hold herdr)
+           (push connection (limen-review-tests--herdr-held herdr))
+         (limen-review-tests--herdr-answer connection id '((ok . t)))))
+      (_ (process-send-string
+          connection
+          (concat (json-serialize `((id . ,id) (error . ((code . "unsupported")
+                                                         (message . ,method)))))
+                  "\n"))))))
+
+(defun limen-review-tests--herdr-read (herdr connection chunk)
+  "Take each whole request line CONNECTION sent HERDR, CHUNK the newest output."
+  (let ((pending (concat (process-get connection 'pending) chunk)))
+    (while (string-match "\n" pending)
+      (let ((line (substring pending 0 (match-beginning 0))))
+        (setq pending (substring pending (match-end 0)))
+        (limen-review-tests--herdr-take herdr connection line)))
+    (process-put connection 'pending pending)))
+
+(defun limen-review-tests--herdr-start (records)
+  "Start a fake herdr-core server running the terminals RECORDS and return it."
+  (let* ((socket (expand-file-name "herdr.sock" (make-temp-file "limen-herdr" t)))
+         (herdr (limen-review-tests--make-herdr
+                 :socket socket
+                 :terminals (mapcar (lambda (record)
+                                      (cons (alist-get 'address record) record))
+                                    records))))
+    (make-network-process :name "limen-review-herdr" :server t :family 'local
+                          :service socket :coding 'utf-8-unix :noquery t
+                          :filter (lambda (connection chunk)
+                                    (limen-review-tests--herdr-read herdr connection chunk)))
+    herdr))
+
+(defun limen-review-tests--herdr-stop (herdr)
+  "Stop HERDR and close Emacs's connections to it without their callbacks."
+  (dolist (process (process-list))
+    (when (string-match-p "\\`\\(herdr-api\\|limen-review-herdr\\)" (process-name process))
+      (let ((buffer (process-buffer process)))
+        (set-process-sentinel process #'ignore)
+        (delete-process process)
+        (when (buffer-live-p buffer)
+          (kill-buffer buffer)))))
+  (delete-directory (file-name-directory (limen-review-tests--herdr-socket herdr)) t))
+
+(defun limen-review-tests--until (predicate)
+  "Run the event loop until PREDICATE holds, failing after five seconds."
+  (let ((deadline (+ (float-time) 5)))
+    (while (not (funcall predicate))
+      (when (> (float-time) deadline)
+        (ert-fail (list "Timed out waiting for" predicate)))
+      (accept-process-output nil 0.01))))
+
+(defun limen-review-tests--herdr-settle (herdr)
+  "Wait until HERDR answered every request Emacs sent it but those it holds."
+  (limen-review-tests--until
+   (lambda ()
+     (= (seq-count (lambda (process)
+                     (and (string-prefix-p "herdr-api" (process-name process))
+                          (process-live-p process)
+                          (not (eq process (limen-review-tests--herdr-subscription
+                                            herdr)))))
+                   (process-list))
+        (length (limen-review-tests--herdr-held herdr))))))
+
+(defun limen-review-tests--herdr-status (herdr address state)
+  "Have HERDR report terminal ADDRESS in STATE through its event stream.
+Return once Emacs handled the event and HERDR took what it sent."
+  (let* ((status `((state . ,state) (app . "claude")))
+         (record (alist-get address (limen-review-tests--herdr-terminals herdr)
+                            nil nil #'equal))
+         (seq (cl-incf (limen-review-tests--herdr-seq herdr)))
+         (handled (limen-review-tests--herdr-handled herdr))
+         (event (json-serialize
+                 `((method . "event")
+                   (params . ((type . "status") (terminal . ,address) (seq . ,seq)
+                              (data . ((status . ,status)))))))))
+    (setf (alist-get address (limen-review-tests--herdr-terminals herdr) nil nil #'equal)
+          (cons (cons 'status status) (assq-delete-all 'status (copy-alist record))))
+    (dolist (subscriber (limen-review-tests--herdr-subscribers herdr))
+      (process-send-string subscriber (concat event "\n")))
+    (limen-review-tests--until
+     (lambda () (> (limen-review-tests--herdr-handled herdr) handled)))
+    (limen-review-tests--herdr-settle herdr)))
+
+(defun limen-review-tests--sent (herdr &optional terminal)
+  "Return the texts typed through HERDR into TERMINAL, t7 by default, oldest first."
+  (limen-review-tests--herdr-settle herdr)
+  (let (texts)
+    (pcase-dolist (`(,method . ,params) (limen-review-tests--herdr-requests herdr))
+      (when (and (equal method "terminal.send")
+                 (equal (alist-get 'terminal params) (or terminal "t7")))
+        (push (alist-get 'text params) texts)))
+    texts))
+
+(defun limen-review-tests--base64 (text)
+  "Return TEXT Base64-encoded as `bin/limen' encodes it."
+  (base64-encode-string (encode-coding-string text 'utf-8) t))
+
+(defun limen-review-tests--dispatch (request)
+  "Return the payload Emacs answers the `bin/limen' REQUEST with.
+The request runs in `default-directory'; a failing status fails the test."
+  (let ((answer (limen-server-dispatch
+                 (limen-review-tests--base64
+                  (json-serialize
+                   (cons `(cwd_base64 . ,(limen-review-tests--base64 default-directory))
+                         request))))))
+    (should (string-prefix-p "0:" answer))
+    (decode-coding-string (base64-decode-string (substring answer 2)) 'utf-8)))
+
+(defun limen-review-tests--hook (herdr pane event session &rest fields)
+  "Send Claude's hook EVENT of receiver SESSION in PANE as `limen hook claude'.
+PANE runs on HERDR's server, and FIELDS join the hook's payload."
+  (limen-review-tests--dispatch
+   `((version . 1) (method . "hook") (provider . "claude") (session_base64 . "")
+     (server_base64 . ,(limen-review-tests--base64 (limen-review-tests--herdr-socket herdr)))
+     (pane_base64 . ,(limen-review-tests--base64 pane))
+     (payload_base64
+      . ,(limen-review-tests--base64
+          (json-serialize
+           `((hook_event_name . ,event) (session_id . ,session)
+             (transcript_path . ,(limen-review-tests--transcript-path session))
+             (cwd . ,default-directory)
+             ,@fields)))))))
+
+(defun limen-review-tests--call (herdr pane operation arguments)
+  "Return the result of OPERATION on ARGUMENTS called by `limen' in PANE.
+PANE runs on HERDR's server; string ARGUMENTS travel Base64-wrapped as
+the CLI wraps them."
+  (let ((reply (json-parse-string
+                (limen-review-tests--dispatch
+                 `((version . 1) (method . "call") (operation . ,operation)
+                   (arguments
+                    . ,(mapcar (pcase-lambda (`(,name . ,value))
+                                 (cons name
+                                       (if (stringp value)
+                                           `((base64 . ,(limen-review-tests--base64 value)))
+                                         value)))
+                               arguments))
+                   (server_base64
+                    . ,(limen-review-tests--base64 (limen-review-tests--herdr-socket herdr)))
+                   (pane_base64 . ,(limen-review-tests--base64 pane))))
+                :object-type 'alist :array-type 'list :null-object nil :false-object nil)))
+    (should (eq (alist-get 'ok reply) t))
+    (alist-get 'result reply)))
+
+(defun limen-review-tests--receive (session prompt)
+  "Write the transcript of receiver SESSION with PROMPT as its user prompt."
+  (write-region (limen-fixtures-transcript 'claude prompt "unrelated") nil
+                (limen-review-tests--transcript-path session) nil 'silent))
+
+(defun limen-review-tests--enable ()
+  "Turn `limen-review-mode' on and wait until its cache knows both agents."
+  (limen-review-mode 1)
+  (limen-review-tests--until (lambda () (and (limen-review-agent-named "reviewer")
+                                             (limen-review-agent-named "other")))))
+
+(defmacro limen-review-tests--end-to-end (&rest body)
+  "Run BODY reviewing FILE of a fresh project against a fake herdr server.
+BODY sees FILE, SESSION-FILE of the session review and HERDR, whose
+terminal t7 runs Claude as agent reviewer in receiver session s1 and t8
+as agent other in s2, both idle.  `default-directory' is the project,
+hooks install into a scratch home, `limen-review-mode' is on and knows
+both agents, and herdr.el follows the server's events."
+  (declare (indent 0) (debug (body)))
+  `(limen-review-tests--with-store file
+     (let* ((home (make-temp-file "limen-review-home" t))
+            (process-environment
+             (append (list (concat "HOME=" home)
+                           (concat "CLAUDE_CONFIG_DIR=" (expand-file-name ".claude" home))
+                           (concat "CODEX_HOME=" (expand-file-name ".codex" home)))
+                     process-environment))
+            (default-directory (file-name-directory file))
+            (session-file (scholia-session-file "review"))
+            (scholia-export-directory default-directory)
+            (limen-project-path-deny-regexps nil)
+            (limen-hooks--subscriptions nil)
+            (limen-hooks-event-functions nil)
+            (limen-calling-agent-functions nil)
+            (scholia-session-switch-hook nil)
+            (scholia-thread-status-function nil)
+            (scholia-review-send-function nil)
+            (scholia-thread-reply-function nil)
+            (scholia-thread-popup-function nil)
+            (herdr (limen-review-tests--herdr-start
+                    (list (limen-review-tests--herdr-terminal "t7" "reviewer" "s1")
+                          (limen-review-tests--herdr-terminal "t8" "other" "s2"))))
+            (herdr-socket-path (limen-review-tests--herdr-socket herdr))
+            (herdr-agent-event-functions
+             (list (lambda (&rest _) (cl-incf (limen-review-tests--herdr-handled herdr))))))
+       (limen-review-tests--fresh
+         (unwind-protect
+             (progn
+               (limen-review-tests--enable)
+               (setf (limen-review-tests--herdr-subscription herdr)
+                     (herdr-agent-subscribe herdr-socket-path))
+               (limen-review-tests--until
+                (lambda () (= (limen-review-tests--herdr-handled herdr) 2)))
+               ,@body)
+           (limen-review-mode -1)
+           (limen-review-tests--herdr-stop herdr)
+           (delete-directory home t))))))
+
+(ert-deftest limen-review-loop-runs-end-to-end ()
+  "AC-2, AC-7, AC-17: one review loop through scholia's send, herdr's
+socket, the hook dispatch and `limen annotations' from the agent's pane."
+  (limen-review-tests--end-to-end
+    (let* ((root-id (scholia-db-annotation-id
+                     (scholia-db-add-root session-file file 1 2 "Why alpha?")))
+           (reference (format "[thread %s] @code.el:1-2" root-id)))
+      (limen-review-start "review" "reviewer")
+      (should (equal (limen-review-binding "review") "reviewer"))
+      (limen-review-tests--hook herdr "t7" "SessionStart" "s1" '(source . "startup"))
+      (scholia-herdr-send-session "review")
+      (should (equal (limen-review-tests--sent herdr)
+                     (list (string-join
+                            (list reference "> alpha" "> beta"
+                                  (format "Review session review; `limen annotations show %s` prints the thread."
+                                          root-id)
+                                  (format "[%s] Why alpha?" root-id))
+                            "\n"))))
+      (limen-review-tests--herdr-status herdr "t7" "working")
+      (let ((reply-id (scholia-db-annotation-id
+                       (limen-review-accept "review" file root-id "And beta?"))))
+        (should (= (length (limen-review-tests--sent herdr)) 1))
+        (should (equal (limen-review-tests--state session-file file reply-id) '(queued)))
+        (limen-review-tests--herdr-status herdr "t7" "idle")
+        (let ((typed (car (last (limen-review-tests--sent herdr)))))
+          (should (equal typed (format "%s\n[%s] And beta?" reference reply-id)))
+          (should (equal (limen-review-tests--state session-file file reply-id) '(typed)))
+          (limen-review-tests--herdr-status herdr "t7" "working")
+          (limen-review-tests--hook herdr "t7" "UserPromptSubmit" "s1"
+                                    '(prompt_id . "p1") `(prompt . ,typed))
+          (limen-review-tests--await-scans)
+          (should (equal (limen-review-tests--state session-file file reply-id) '(typed)))
+          (limen-review-tests--receive "s1" (string-join (limen-review-tests--sent herdr)
+                                                         "\n\n"))
+          (limen-review-tests--hook herdr "t7" "Stop" "s1" '(prompt_id . "p1")
+                                    '(last_assistant_message . "Both are fine."))
+          (limen-review-tests--await-scans)
+          (should (equal (limen-review-tests--state session-file file reply-id)
+                         '(delivered)))
+          (should (equal (mapcar #'scholia-db-annotation-text
+                                 (limen-review-tests--agent-turns session-file file))
+                         '("Both are fine.")))
+          (should (eq (limen-review-tests--status session-file file reply-id) 'answered))
+          (limen-review-tests--herdr-status herdr "t7" "idle")
+          (should (= (length (limen-review-tests--sent herdr)) 2))))
+      (let* ((follow-id (scholia-db-annotation-id
+                         (limen-review-accept "review" file root-id "Why gamma?")))
+             (follow (car (last (limen-review-tests--sent herdr)))))
+        (should (equal follow (format "%s\n[%s] Why gamma?" reference follow-id)))
+        (limen-review-tests--herdr-status herdr "t7" "working")
+        (limen-review-tests--hook herdr "t7" "UserPromptSubmit" "s1"
+                                  '(prompt_id . "p2") `(prompt . ,follow))
+        (let ((shown (limen-review-tests--call herdr "t7" "annotation.show"
+                                               `((id . ,follow-id)))))
+          (should (equal (alist-get 'thread shown) root-id))
+          (should (equal (mapcar (lambda (turn) (alist-get 'text turn))
+                                 (alist-get 'turns shown))
+                         '("Why alpha?" "And beta?" "Both are fine." "Why gamma?"))))
+        (let ((answer (limen-review-tests--call herdr "t7" "annotation.reply"
+                                                `((id . ,follow-id) (text . "Because.")))))
+          (should (equal (alist-get 'thread answer) root-id))
+          (limen-review-tests--receive "s1" follow)
+          (limen-review-tests--hook herdr "t7" "Stop" "s1" '(prompt_id . "p2")
+                                    '(last_assistant_message . "Because, as I wrote."))
+          (limen-review-tests--await-scans)
+          (should (equal (limen-review-tests--state session-file file follow-id)
+                         '(delivered)))
+          (should (equal (mapcar #'scholia-db-annotation-text
+                                 (limen-review-tests--agent-turns session-file file))
+                         '("Both are fine." "Because.")))
+          (limen-review-tests--herdr-status herdr "t7" "idle")
+          (should (= (length (limen-review-tests--sent herdr)) 3))
+          (let ((delta-id (scholia-db-annotation-id
+                           (limen-review-tests--reply
+                            session-file file
+                            (limen-review-tests--stored session-file file
+                                                        (alist-get 'id answer))
+                            "Delta?"))))
+            (scholia-herdr-send-session "review")
+            (should (equal (limen-review-tests--sent herdr)
+                           (append (butlast (limen-review-tests--sent herdr))
+                                   (list (format "%s\n[%s] Delta?" reference delta-id)))))
+            (should (= (length (limen-review-tests--sent herdr)) 4))
+            (should-error (scholia-herdr-send-session "review") :type 'user-error)
+            (should (= (length (limen-review-tests--sent herdr)) 4))))))))
+
+(ert-deftest limen-review-root-for-another-agent-types-to-it-end-to-end ()
+  "AC-20: a root added with `--agent other' from the bound agent's pane
+types its reply to other, whose `--mine' lists it and reviewer's does not."
+  (limen-review-tests--end-to-end
+    (limen-review-start "review" "reviewer")
+    (limen-review-tests--hook herdr "t7" "SessionStart" "s1" '(source . "startup"))
+    (limen-review-tests--hook herdr "t8" "SessionStart" "s2" '(source . "startup"))
+    (let* ((added (limen-review-tests--call herdr "t7" "annotation.add"
+                                            '((range . "code.el:3") (text . "Gamma is yours")
+                                              (agent . "other"))))
+           (root-id (alist-get 'id added))
+           (reply-id (scholia-db-annotation-id
+                      (limen-review-accept "review" file root-id "Is it?")))
+           (mine (lambda (pane)
+                   (delete-dups
+                    (mapcar (lambda (record) (alist-get 'thread record))
+                            (limen-review-tests--call herdr pane "annotation.list"
+                                                      '((session . "review") (open . t)
+                                                        (mine . t))))))))
+      (should (equal (alist-get 'session added) "review"))
+      (should-not (limen-review-tests--sent herdr "t7"))
+      (pcase-let ((`(,typed) (limen-review-tests--sent herdr "t8")))
+        (should (string-match-p (regexp-quote (format "[%s] Is it?" reply-id)) typed)))
+      (should (equal (mapcar #'scholia-db-send-session-id
+                             (limen-review-tests--review-sends session-file file reply-id))
+                     '("s2")))
+      (should (equal (funcall mine "t8") (list root-id)))
+      (should-not (funcall mine "t7")))))
+
+(ert-deftest limen-review-mode-restart-types-a-queued-turn-once-and-no-typing-one ()
+  "AC-7: across a restart of `limen-review-mode' a queued turn is typed
+once, and one whose typing herdr never answered reads unconfirmed and
+is not typed again."
+  (limen-review-tests--end-to-end
+    (let ((root-id (scholia-db-annotation-id
+                    (scholia-db-add-root session-file file 1 2 "Why alpha?"))))
+      (limen-review-start "review" "reviewer")
+      (limen-review-tests--hook herdr "t7" "SessionStart" "s1" '(source . "startup"))
+      (setf (limen-review-tests--herdr-hold herdr) t)
+      (let* ((typing (scholia-db-annotation-id
+                      (limen-review-accept "review" file root-id "And beta?")))
+             (queued (progn
+                       (limen-review-tests--herdr-status herdr "t7" "working")
+                       (scholia-db-annotation-id
+                        (limen-review-accept "review" file root-id "And gamma?")))))
+        (should (= (length (limen-review-tests--sent herdr)) 1))
+        (should (equal (limen-review-tests--state session-file file queued) '(queued)))
+        (limen-review-mode -1)
+        (setf (limen-review-tests--herdr-hold herdr) nil)
+        (limen-review-tests--enable)
+        (should (eq (limen-review-tests--status session-file file typing) 'unconfirmed))
+        (limen-review-tests--herdr-status herdr "t7" "idle")
+        (should (= (length (limen-review-tests--sent herdr)) 2))
+        (should (string-match-p (regexp-quote (format "[%s] And gamma?" queued))
+                                (car (last (limen-review-tests--sent herdr)))))
+        (should (equal (limen-review-tests--state session-file file queued) '(typed)))
+        (limen-review-tests--herdr-status herdr "t7" "working")
+        (limen-review-tests--herdr-status herdr "t7" "idle")
+        (should (= (length (limen-review-tests--sent herdr)) 2))
+        (should (eq (limen-review-tests--status session-file file typing) 'unconfirmed))))))
 
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here
