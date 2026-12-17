@@ -82,6 +82,11 @@
                   (method params callback &optional errback timeout))
 (declare-function scholia-thread-walk "ext:scholia-thread" (annotations function))
 (declare-function scholia-chain-at-point "ext:scholia-core" ())
+(declare-function scholia-reload-annotations "ext:scholia-core" (file &optional session))
+(declare-function scholia-db-add-agent-turn "ext:scholia-db" (session-file file turn))
+(declare-function scholia-db-annotation-set-agent "ext:scholia-db"
+                  (annotation agent session-id &optional prompt-id))
+(declare-function scholia-db-annotation-add-send "ext:scholia-db" (annotation send))
 (defvar herdr-agent-event-functions)
 (defvar herdr-socket-path)
 (defvar scholia-session-switch-hook)
@@ -149,17 +154,20 @@ it writes, PROVIDER the harness name its records are classified by."
 
 (cl-defstruct (limen-review-delivery
                (:constructor limen-review--make-delivery
-                             (&key session turn text send-id session-id
-                                   transcript agent
+                             (&key session file root turn text send-id
+                                   session-id transcript agent
                                    &aux (header (limen-review--header turn text))
                                    (needle (limen-review--json-escape header)))))
   "A typing or typed turn awaiting its header in a receiver's transcript.
-SESSION is the scholia session and TURN the turn id, SEND-ID the send
-the scan confirms and SESSION-ID the receiver session it was typed to.
+SESSION is the scholia session, FILE the annotated file, ROOT the
+thread root id and TURN the turn id, SEND-ID the send the scan confirms
+and SESSION-ID the receiver session it was typed to.
 HEADER is the turn's header, made from its TEXT, and NEEDLE the header
 as the transcript encodes it.  TRANSCRIPT is the file the typing mark
 names and AGENT the herdr agent the turn was typed to."
   (session nil :read-only t)
+  (file nil :read-only t)
+  (root nil :read-only t)
   (turn nil :read-only t)
   (send-id nil :read-only t)
   (session-id nil :read-only t)
@@ -182,15 +190,18 @@ herdr agent name it waits for."
 
 (cl-defstruct (limen-review-prompt (:constructor limen-review--make-prompt))
   "A prompt that carried the header of a single thread's turn.
-SESSION-ID and PROMPT-ID key it, SESSION is the scholia session, ROOT
-the thread root id and TURN the turn the prompt carried.  REPLIED is
-non-nil once the receiver session answered through `annotations reply'
-during the prompt, which suppresses ingesting its `Stop'."
+SESSION-ID and PROMPT-ID key it, SESSION is the scholia session, FILE
+the annotated file, ROOT the thread root id, TURN the turn the prompt
+carried and AGENT the herdr agent it was typed to.  REPLIED is non-nil
+once the receiver session answered through `annotations reply' during
+the prompt, which suppresses ingesting its `Stop'."
   (session-id nil :read-only t)
   (prompt-id nil :read-only t)
   (session nil :read-only t)
+  (file nil :read-only t)
   (root nil :read-only t)
   (turn nil :read-only t)
+  (agent nil :read-only t)
   replied)
 
 (cl-defstruct (limen-review-scan (:constructor limen-review--make-scan))
@@ -246,7 +257,7 @@ until the agent turns idle or done again, so each prompt carries one
 thread.")
 
 (defvar limen-review--prompts (make-hash-table :test #'equal)
-  "Open prompts from (SESSION-ID . PROMPT-ID) to their `limen-review-prompt'.")
+  "Open prompts from receiver session id to `limen-review-prompt's, newest first.")
 
 ;;; Agents and receivers
 
@@ -982,7 +993,8 @@ the request was sent."
                              :session-id (limen-review-receiver-session-id receiver)
                              :transcript (limen-review-receiver-transcript receiver))))
           (when-let* ((delivery (limen-review--awaiting
-                                 session (limen-review--turn-in thread turn) marked)))
+                                 session file (car thread)
+                                 (limen-review--turn-in thread turn) marked)))
             (limen-review--index-add delivery))
           (puthash name 'typing limen-review--busy)
           (puthash send-id t limen-review--typing)
@@ -1034,8 +1046,8 @@ delivery, a typing one whose request outlived Emacs included (TR-3)."
    (lambda (delivery) (equal (limen-review-delivery-session delivery) session)))
   (limen-review--walk-sends
    session
-   (lambda (_file _root turn send)
-     (when-let* ((delivery (limen-review--awaiting session turn send)))
+   (lambda (file root turn send)
+     (when-let* ((delivery (limen-review--awaiting session file root turn send)))
        (limen-review--index-add delivery)))))
 
 (defun limen-review--rebuild (session)
@@ -1160,14 +1172,16 @@ point."
 
 ;;; Delivery
 
-(defun limen-review--awaiting (session turn send)
+(defun limen-review--awaiting (session file root turn send)
   "Return the `limen-review-delivery' TURN's SEND of scholia SESSION awaits.
-A review send typing or typed, and naming its receiver session, awaits
-one; nil comes back for any other send."
+TURN is a turn of the thread ROOT heads on FILE.  A review send typing
+or typed, and naming its receiver session, awaits one; nil comes back
+for any other send."
   (when-let* (((memq (limen-review-send-state send) '(typing typed)))
               (session-id (scholia-db-send-session-id send)))
     (limen-review--make-delivery
-     :session session :turn (scholia-db-annotation-id turn)
+     :session session :file file :root (scholia-db-annotation-id root)
+     :turn (scholia-db-annotation-id turn)
      :text (scholia-db-annotation-text turn) :send-id (scholia-db-send-id send)
      :session-id session-id :transcript (scholia-db-send-transcript send)
      :agent (scholia-db-send-agent send))))
@@ -1373,32 +1387,84 @@ This is the rescan a draw asks for, so it costs a stat at most (AD-21)."
 
 ;;; Ingest
 
-(defun limen-review--prompt-turns (session-id text)
-  "Return the indexed turns of receiver SESSION-ID whose header TEXT holds."
-  (ignore session-id text)
-  (error "Not implemented"))
+(defun limen-review--prompt-turns (name text)
+  "Return a delivery of each indexed turn of agent NAME whose header TEXT holds."
+  (let (found)
+    (maphash (lambda (_session-id deliveries)
+               (dolist (delivery deliveries)
+                 (when (and (equal (limen-review-delivery-agent delivery) name)
+                            (string-search (limen-review-delivery-header delivery) text)
+                            (not (seq-find
+                                  (lambda (other)
+                                    (and (equal (limen-review-delivery-session other)
+                                                (limen-review-delivery-session delivery))
+                                         (equal (limen-review-delivery-turn other)
+                                                (limen-review-delivery-turn delivery))))
+                                  found)))
+                   (push delivery found))))
+             limen-review--deliveries)
+    found))
 
-(defun limen-review--open-prompt (receiver prompt-id text)
-  "Open the prompt PROMPT-ID of RECEIVER when TEXT carries one thread.
-The first prompt recorded under its key wins."
-  (ignore receiver prompt-id text)
-  (error "Not implemented"))
+(defun limen-review--open-prompt (name receiver prompt-id text)
+  "Open the prompt PROMPT-ID of RECEIVER when TEXT carries one turn of NAME.
+NAME is the herdr agent behind the prompt's pane; the turn is one typed
+to it and not yet confirmed.  A prompt without PROMPT-ID, or carrying
+several turns, opens nothing, and the first prompt recorded under its
+id wins (AD-4)."
+  (when-let* ((name)
+              (prompt-id)
+              ((stringp text))
+              (turns (limen-review--prompt-turns name text))
+              ((null (cdr turns))))
+    (let* ((id (limen-review-receiver-session-id receiver))
+           (open (gethash id limen-review--prompts))
+           (delivery (car turns)))
+      (unless (seq-find (lambda (prompt)
+                          (equal (limen-review-prompt-prompt-id prompt) prompt-id))
+                        open)
+        (puthash id (cons (limen-review--make-prompt
+                           :session-id id :prompt-id prompt-id
+                           :session (limen-review-delivery-session delivery)
+                           :file (limen-review-delivery-file delivery)
+                           :root (limen-review-delivery-root delivery)
+                           :turn (limen-review-delivery-turn delivery)
+                           :agent name)
+                          open)
+                 limen-review--prompts)))))
 
 (defun limen-review-note-reply (session-id)
-  "Mark the open prompts of receiver SESSION-ID replied.
+  "Mark the latest open prompt of receiver SESSION-ID replied.
 The session answered through `annotations reply', so the `Stop' ending
-its prompt adds no agent turn."
-  (maphash (lambda (key prompt)
-             (when (equal (car key) session-id)
-               (setf (limen-review-prompt-replied prompt) t)))
-           limen-review--prompts))
+that prompt adds no agent turn (AD-4)."
+  (when-let* ((prompt (car (gethash session-id limen-review--prompts))))
+    (setf (limen-review-prompt-replied prompt) t)))
 
 (defun limen-review--ingest (receiver prompt-id answer)
   "Add ANSWER as an agent turn to the thread prompt PROMPT-ID opened.
+RECEIVER's `Stop' ends every prompt it opened, so they are dropped.
 Nothing is added for a replied prompt, an empty ANSWER, or a prompt
-RECEIVER did not open; adding is idempotent per session and prompt."
-  (ignore receiver prompt-id answer)
-  (error "Not implemented"))
+RECEIVER did not open; adding is idempotent per session and prompt,
+and the thread reloads where it is visited (FR-10, FR-19)."
+  (let* ((id (limen-review-receiver-session-id receiver))
+         (prompt (and prompt-id
+                      (seq-find (lambda (prompt)
+                                  (equal (limen-review-prompt-prompt-id prompt) prompt-id))
+                                (gethash id limen-review--prompts)))))
+    (remhash id limen-review--prompts)
+    (when-let* (((and prompt (not (limen-review-prompt-replied prompt))))
+                (text (limen-review--string answer)))
+      (let* ((session (limen-review-prompt-session prompt))
+             (file (limen-review-prompt-file prompt))
+             (name (limen-review-prompt-agent prompt))
+             (turn (scholia-db-annotation-add-send
+                    (scholia-db-annotation-set-agent
+                     (scholia-db-make-annotation (scholia-db-make-id) text
+                                                 nil nil nil nil nil
+                                                 (limen-review-prompt-turn prompt))
+                     name id prompt-id)
+                    (limen-review-delivered-send name receiver))))
+        (scholia-db-add-agent-turn (scholia-session-file session) file turn)
+        (limen-review--redraw session file)))))
 
 (defun limen-review--open-thread-lines (name)
   "Return the reference lines of agent NAME's open threads."
@@ -1409,21 +1475,35 @@ RECEIVER did not open; adding is idempotent per session and prompt."
   "Handle PROVIDER's hook PAYLOAD for the review feature.
 `SessionStart', `UserPromptSubmit' and `Stop' record the session they
 name as the latest receiver of their pane.  A `SessionStart' lets the
-pane's agent type a turn that waited for a receiver; a `UserPromptSubmit'
-or `Stop' of a receiver awaiting deliveries scans its transcript.  Other
-events return at once (TR-2)."
+pane's agent type a turn that waited for a receiver.  A
+`UserPromptSubmit' of a receiver awaiting deliveries opens the prompt
+when it carries one of them, and a `Stop' adds the answer to the thread
+its prompt opened; both scan the transcript of a receiver awaiting
+deliveries.  Other events return at once (TR-2)."
   (pcase (alist-get 'hook_event_name payload)
     ((and event (or "SessionStart" "UserPromptSubmit" "Stop"))
      (when-let* ((pane (limen-review--string (alist-get 'pane payload)))
                  (server (limen-server-key (alist-get 'server payload)))
                  (receiver (limen-review--event-receiver provider payload)))
        (limen-review--note-receiver server pane receiver)
-       (if (equal event "SessionStart")
-           (when-let* ((name (gethash (cons server pane) limen-review--panes)))
-             (limen-review--drain name))
-         (when (limen-review--deliveries-of
-                (limen-review-receiver-session-id receiver))
-           (limen-review-scan receiver))))))
+       (let ((name (gethash (cons server pane) limen-review--panes)))
+         (pcase event
+           ("SessionStart"
+            (when name
+              (limen-review--drain name)))
+           ("UserPromptSubmit"
+            (let ((awaiting (limen-review--deliveries-of
+                             (limen-review-receiver-session-id receiver))))
+              (limen-review--open-prompt name receiver (alist-get 'prompt_id payload)
+                                         (alist-get 'prompt payload))
+              (when awaiting
+                (limen-review-scan receiver))))
+           ("Stop"
+            (limen-review--ingest receiver (alist-get 'prompt_id payload)
+                                  (alist-get 'last_assistant_message payload))
+            (when (limen-review--deliveries-of
+                   (limen-review-receiver-session-id receiver))
+              (limen-review-scan receiver))))))))
   nil)
 
 ;;; Views
@@ -1439,10 +1519,10 @@ This is the value of `scholia-thread-reply-function'."
   (ignore session root)
   (error "Not implemented"))
 
-(defun limen-review--redraw (session roots)
-  "Reload threads ROOTS of SESSION in every buffer visiting them."
-  (ignore session roots)
-  (error "Not implemented"))
+(defun limen-review--redraw (session file)
+  "Reload SESSION's threads on FILE in every buffer visiting FILE (FR-19)."
+  (when (fboundp 'scholia-reload-annotations)
+    (scholia-reload-annotations file session)))
 
 ;;; Activation
 
@@ -1477,7 +1557,8 @@ This is the value of `scholia-thread-reply-function'."
                        limen-review--receivers limen-review--fallbacks
                        limen-review--queue limen-review--busy
                        limen-review--deliveries limen-review--scans
-                       limen-review--typing limen-review--missed))
+                       limen-review--typing limen-review--missed
+                       limen-review--prompts))
     (clrhash table))
   (setq limen-review--indexed nil))
 
