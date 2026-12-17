@@ -32,6 +32,8 @@
 (declare-function projectile-project-root "ext:projectile" (&optional directory))
 (declare-function projectile-relevant-known-projects "ext:projectile" ())
 (declare-function limen-hooks-output "limen-hooks" (request context))
+(declare-function herdr-agent-get "ext:herdr" (target))
+(defvar herdr-socket-path)
 (defvar flycheck-current-errors)
 (defvar projectile-require-project-root)
 
@@ -278,13 +280,38 @@ acts as the user."
    :frame frame :window window :resolver resolve :rejecter reject :canceller cancel
    :caller caller))
 
+(defun limen--caller-location (caller)
+  "Return the pane CALLER runs in, as a cons of server key and terminal id.
+The terminal CALLER names wins over the location of its Limen session."
+  (let ((server (limen-server-key (limen-caller-server caller)))
+        (terminal (limen-caller-terminal caller)))
+    (if (and server terminal)
+        (cons server terminal)
+      (when-let* ((id (limen-caller-session caller))
+                  (session (limen-find-session id))
+                  (location (limen-session-location session))
+                  ((cdr location)))
+        location))))
+
 (defun limen-request-calling-agent (request)
   "Return the `limen-calling-agent' behind REQUEST's caller, or nil.
-Nil means the call acts as the user.  An agent the cache does not hold
-is resolved with one synchronous `herdr-agent-get', which only the call
-path may make."
-  (ignore request)
-  (error "Not implemented"))
+Nil means the call acts as the user: it names no pane, the pane runs no
+herdr agent, or herdr.el is not installed.  The agent is resolved with
+one synchronous `herdr-agent-get', which only the call path may make."
+  (when-let* ((caller (limen-request-caller request))
+              (location (limen--caller-location caller))
+              ((progn (require 'herdr nil t) (fboundp 'herdr-agent-get))))
+    (pcase-let* ((`(,server . ,pane) location)
+                 (entry (condition-case condition
+                            (let ((herdr-socket-path server))
+                              (herdr-agent-get pane))
+                          (herdr-error
+                           (signal 'limen-operation-failed
+                                   (list (format "Cannot resolve the calling agent: %s"
+                                                 (error-message-string condition))))))))
+      (when (alist-get 'agent entry)
+        (limen--make-calling-agent
+         :name (alist-get 'name entry) :server server :pane pane)))))
 
 (defun limen-request-resolve (request value)
   "Resolve REQUEST with VALUE when its session generation is still current."
@@ -1633,10 +1660,24 @@ Each function returns a JSON value, or nil to omit the section.")
                   (limen--decode-cli-argument (cdr argument))))
           arguments))
 
+(defun limen--request-caller-field (request field)
+  "Return REQUEST's Base64 caller FIELD decoded, or nil when empty or absent."
+  (let ((encoded (alist-get field request)))
+    (unless (or (null encoded) (equal encoded ""))
+      (unless (and (stringp encoded)
+                   (string-match-p "\\`[A-Za-z0-9+/]*=\\{0,2\\}\\'" encoded))
+        (signal 'limen-invalid-request '("Malformed caller identity")))
+      (condition-case nil
+          (decode-coding-string (base64-decode-string encoded) 'utf-8)
+        (error (signal 'limen-invalid-request '("Malformed caller identity")))))))
+
 (defun limen--request-caller (request)
   "Return the `limen-caller' the decoded call REQUEST carries, or nil."
-  (ignore request)
-  (error "Not implemented"))
+  (let ((session (limen--request-caller-field request 'session_base64))
+        (server (limen--request-caller-field request 'server_base64))
+        (terminal (limen--request-caller-field request 'pane_base64)))
+    (when (or session server terminal)
+      (limen--make-caller :session session :server server :terminal terminal))))
 
 (defun limen--request-context (request)
   "Build an invocation context from REQUEST."
@@ -1653,7 +1694,9 @@ Each function returns a JSON value, or nil to omit the section.")
       (limen-make-request
        :interface 'cli :source 'cli
        :project-root (limen--project-root directory)
-       :frame (selected-frame) :window (selected-window)))))
+       :frame (selected-frame) :window (selected-window)
+       :caller (and (equal (alist-get 'method request) "call")
+                    (limen--request-caller request))))))
 
 (defun limen--dispatch (request)
   "Dispatch parsed REQUEST and return a status plus payload."

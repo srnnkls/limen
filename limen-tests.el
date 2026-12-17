@@ -311,6 +311,87 @@
       (should (equal (alist-get 'text (alist-get 'result payload)) text))
       (should (= (alist-get 'count (alist-get 'result payload)) 7)))))
 
+(ert-deftest limen-dispatch-gives-a-call-the-caller-it-names ()
+  (limen-tests--with-registry
+    (let (seen)
+      (limen-register-operation
+       "sample.caller"
+       (lambda (_arguments context) (setq seen (limen-request-caller context)) t)
+       :description "Record the caller." :effect 'read :parameters nil)
+      (cl-labels ((field (value)
+                    (base64-encode-string (encode-coding-string value 'utf-8) t))
+                  (dispatch (&rest fields)
+                    (setq seen 'unset)
+                    (car (limen-tests--decode-dispatch
+                          (limen-server-dispatch
+                           (base64-encode-string
+                            (json-serialize
+                             `((version . 1) (method . "call")
+                               (operation . "sample.caller")
+                               (arguments . ,(make-hash-table :test #'equal))
+                               (cwd_base64 . "Lw==")
+                               ,@fields))
+                            t))))))
+        (should (zerop (dispatch `(session_base64 . ,(field "limen-1"))
+                                 `(server_base64 . ,(field "/tmp/hc.sock"))
+                                 `(pane_base64 . ,(field "t7")))))
+        (should (limen-caller-p seen))
+        (should (equal (limen-caller-session seen) "limen-1"))
+        (should (equal (limen-caller-server seen) "/tmp/hc.sock"))
+        (should (equal (limen-caller-terminal seen) "t7"))
+        (should (zerop (dispatch '(session_base64 . "")
+                                 `(pane_base64 . ,(field "t7")))))
+        (should-not (limen-caller-session seen))
+        (should-not (limen-caller-server seen))
+        (should (equal (limen-caller-terminal seen) "t7"))
+        (should (zerop (dispatch)))
+        (should-not seen)
+        (should (zerop (dispatch '(session_base64 . "") '(pane_base64 . ""))))
+        (should-not seen)
+        (should (= (dispatch '(pane_base64 . "!!")) 2))
+        (should (eq seen 'unset))))))
+
+(defvar herdr-socket-path)
+
+(unless (get 'herdr-error 'error-conditions)
+  (define-error 'herdr-error "Herdr error"))
+
+(ert-deftest limen-request-calling-agent-asks-herdr-once-for-the-caller-pane ()
+  (let* ((limen--sessions (make-hash-table :test #'eq))
+         (server (limen-server-key "/tmp/hc.sock"))
+         (entries '(("t7" (terminal_id . "t7") (name . "reviewer") (agent . "claude"))
+                    ("t9" (terminal_id . "t9") (name . "worker") (agent . "codex"))
+                    ("t8" (terminal_id . "t8") (name . "shell") (agent))))
+         calls)
+    (limen-open-session :id "limen-1" :provider 'codex :location (cons server "t9"))
+    (cl-letf (((symbol-function 'herdr-agent-get)
+               (lambda (terminal)
+                 (push (cons herdr-socket-path terminal) calls)
+                 (or (cdr (assoc terminal entries))
+                     (signal 'herdr-error '("no such terminal"))))))
+      (cl-flet ((resolve (&rest caller)
+                  (setq calls nil)
+                  (limen-request-calling-agent
+                   (limen-make-request
+                    :interface 'cli
+                    :caller (and caller (apply #'limen--make-caller caller))))))
+        (let ((agent (resolve :session "limen-1" :server "/tmp/hc.sock" :terminal "t7")))
+          (should (equal (limen-calling-agent-name agent) "reviewer"))
+          (should (equal (limen-calling-agent-server agent) server))
+          (should (equal (limen-calling-agent-pane agent) "t7"))
+          (should (equal calls (list (cons server "t7")))))
+        (let ((agent (resolve :session "limen-1")))
+          (should (equal (limen-calling-agent-name agent) "worker"))
+          (should (equal (limen-calling-agent-pane agent) "t9"))
+          (should (equal calls (list (cons server "t9")))))
+        (should-not (resolve :server "/tmp/hc.sock" :terminal "t8"))
+        (should-not (resolve :session "limen-unknown"))
+        (should-not calls)
+        (should-not (resolve))
+        (should-not calls)
+        (should-error (resolve :server "/tmp/hc.sock" :terminal "t6")
+                      :type 'limen-operation-failed)))))
+
 (ert-deftest limen-dispatches-versioned-json-and-redacts-errors ()
   (limen-tests--with-registry
     (limen-register-operation
@@ -1699,6 +1780,92 @@
             (pcase-let ((`(,status . ,text) (run nil "hook" "--help")))
               (should (= status 0))
               (should (string-match-p "LIMEN_SESSION" text)))))
+      (delete-directory directory t))))
+
+(ert-deftest limen-launcher-call-names-its-caller-and-loads-review ()
+  (let* ((directory (make-temp-file "limen-call-cli" t))
+         (client (expand-file-name "emacsclient" directory))
+         (capture (expand-file-name "expression" directory))
+         (launcher (expand-file-name
+                    "bin/limen"
+                    (file-name-directory (locate-library "limen-tests"))))
+         (payload "{\"version\":1,\"ok\":true,\"result\":[]}")
+         (response (format "\"0:%s\"\n" (base64-encode-string payload t))))
+    (unwind-protect
+        (progn
+          (with-temp-file client
+            (insert "#!/bin/sh\nprintf '%s' \"$2\" > \"$LIMEN_CAPTURE\"\n"
+                    "printf '%s' \"$LIMEN_RESPONSE\"\n"))
+          (set-file-modes client #o700)
+          (cl-labels
+              ((run (environment &rest arguments)
+                 (let ((process-environment
+                        (append environment
+                                (list (concat "EMACSCLIENT=" client)
+                                      (concat "LIMEN_CAPTURE=" capture)
+                                      (concat "LIMEN_RESPONSE=" response)
+                                      "LIMEN_SESSION" "HC_TERMINAL_ID"
+                                      "HC_TERMINAL_SOCKET")
+                                process-environment)))
+                   (with-temp-buffer
+                     (should (zerop (apply #'process-file launcher nil t nil
+                                           arguments)))
+                     (should (equal (string-trim (buffer-string)) payload)))
+                   (with-temp-buffer
+                     (insert-file-contents capture)
+                     (buffer-string))))
+               (forms (expression)
+                 (cdr (car (read-from-string expression))))
+               (request (expression)
+                 (json-parse-string
+                  (decode-coding-string
+                   (base64-decode-string
+                    (cadr (assq 'limen-server-dispatch (forms expression))))
+                   'utf-8)
+                  :object-type 'alist))
+               (decoded (value)
+                 (decode-coding-string (base64-decode-string value) 'utf-8)))
+            (let* ((caller '("LIMEN_SESSION=limen-1"
+                             "HC_TERMINAL_SOCKET=/tmp/hc.sock"
+                             "HC_TERMINAL_ID=t7"))
+                   (annotations (run caller "annotations" "list"))
+                   (call (request annotations)))
+              (should (equal (decoded (alist-get 'session_base64 call)) "limen-1"))
+              (should (equal (decoded (alist-get 'server_base64 call))
+                             "/tmp/hc.sock"))
+              (should (equal (decoded (alist-get 'pane_base64 call)) "t7"))
+              (should (member '(require 'limen-review nil t) (forms annotations)))
+              (should (< (cl-position '(require 'limen-review nil t)
+                                      (forms annotations) :test #'equal)
+                         (cl-position 'limen-server-dispatch (forms annotations)
+                                      :key #'car-safe)))
+              (let ((call (request (run '("HC_TERMINAL_ID=t7") "buffer" "list"))))
+                (should (equal (decoded (alist-get 'pane_base64 call)) "t7"))
+                (should-not (assq 'session_base64 call))
+                (should-not (assq 'server_base64 call)))
+              (let ((call (request (run nil "buffer" "list"))))
+                (should-not (assq 'session_base64 call))
+                (should-not (assq 'server_base64 call))
+                (should-not (assq 'pane_base64 call)))
+              (with-temp-buffer
+                (let ((program
+                       `(progn
+                          (setq load-path ',load-path)
+                          (let* ((loaded (featurep 'limen-review))
+                                 (answer ,(car (read-from-string annotations))))
+                            (princ (format "%S %S %S" loaded
+                                           (featurep 'limen-review)
+                                           (and (stringp answer)
+                                                (string-match-p
+                                                 "\\`[0-9]+:" answer)
+                                                t)))))))
+                  (should (zerop (call-process
+                                  (expand-file-name invocation-name
+                                                    invocation-directory)
+                                  nil '(t nil) nil "-Q" "--batch" "--eval"
+                                  (prin1-to-string program))))
+                  (should (equal (car (last (split-string (buffer-string) "\n" t)))
+                                 "nil t t")))))))
       (delete-directory directory t))))
 
 (ert-deftest limen-buffer-open-preserves-retargeted-owned-buffer ()
