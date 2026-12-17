@@ -503,10 +503,8 @@ Every synchronous herdr call fails (TR-6)."
    nil nil))
 
 (defun limen-review-tests--await-scans ()
-  "Wait until no transcript scan runs."
-  (while (seq-some (lambda (scan)
-                     (process-live-p (limen-review-scan-process scan)))
-                   (hash-table-values limen-review--scans))
+  "Wait until no transcript scan runs or awaits its sentinel."
+  (while (seq-some #'limen-review-scan-process (hash-table-values limen-review--scans))
     (accept-process-output nil 0.05)))
 
 (ert-deftest limen-review-stop-confirms-typed-turns-and-failed-typing ()
@@ -686,6 +684,124 @@ Every synchronous herdr call fails (TR-6)."
                 (should-error (limen-review-resend "review" absent) :type 'user-error)
                 (should (= (length limen-review-tests--typed) 3)))
             (delete-file transcript)))))))
+
+(defun limen-review-tests--resent (session-file file)
+  "Type a turn of FILE in SESSION-FILE that its transcript lacks, then resend it.
+The agent works while the resend is queued, so the new send waits.
+Return the turn's id and the transcript."
+  (let ((root (scholia-db-add-root session-file file 1 2 "Why alpha?"))
+        (transcript (limen-review-tests--transcript "Something else" "unrelated")))
+    (limen-review-tests--bound session-file)
+    (limen-review-tests--agent "idle")
+    (limen-review-tests--session-start "s1")
+    (let ((id (scholia-db-annotation-id
+               (limen-review-accept "review" file (scholia-db-annotation-id root)
+                                    "And beta?"))))
+      (funcall (nth 3 (car limen-review-tests--typed)) nil)
+      (limen-review-tests--stop "s1" transcript)
+      (limen-review-tests--await-scans)
+      (limen-review-tests--agent "working")
+      (limen-review-resend "review" id)
+      (limen-review-tests--await-scans)
+      (should (= (length limen-review-tests--typed) 1))
+      (should (equal (limen-review-tests--state session-file file id) '(typed queued)))
+      (list id transcript))))
+
+(ert-deftest limen-review-resend-drops-a-send-whose-turn-arrived-before-typing ()
+  "AC-8: an earlier send delivered between queue and type leaves nothing typed."
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (pcase-let* ((session-file (scholia-session-file "review"))
+                   (`(,id ,transcript) (limen-review-tests--resent session-file file))
+                   (earlier (car (limen-review-tests--review-sends session-file file id))))
+        (unwind-protect
+            (progn
+              (scholia-db-update-send session-file id (scholia-db-send-id earlier)
+                                      :delivered "2026-12-17T12:00:00+0100")
+              (limen-review-tests--agent "idle")
+              (should (= (length limen-review-tests--typed) 1))
+              (should (equal (limen-review-tests--state session-file file id)
+                             '(delivered dropped)))
+              (should (eq (limen-review-tests--status session-file file id) 'delivered))
+              (should-not (gethash "reviewer" limen-review--busy))
+              (limen-review--rebuild "review")
+              (should-not (gethash "reviewer" limen-review--queue))
+              (should (= (length limen-review-tests--typed) 1)))
+          (delete-file transcript))))))
+
+(ert-deftest limen-review-resend-types-nothing-when-the-scan-before-typing-finds-it ()
+  "AC-8: the record landing after the resend's scan still keeps the turn untyped.
+The agent stays busy while that scan runs, so no other thread types meanwhile."
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (pcase-let* ((session-file (scholia-session-file "review"))
+                   (`(,id ,transcript) (limen-review-tests--resent session-file file))
+                   (other (scholia-db-add-root session-file file 3 3 "And gamma?")))
+        (unwind-protect
+            (progn
+              (with-temp-file transcript
+                (insert (limen-fixtures-transcript
+                         'claude (format "[%s] And beta?" id) "unrelated")))
+              (limen-review-tests--agent "idle")
+              (should (gethash "reviewer" limen-review--busy))
+              (limen-review-accept "review" file (scholia-db-annotation-id other) "Delta?")
+              (should (= (length limen-review-tests--typed) 1))
+              (limen-review-tests--await-scans)
+              (should (equal (limen-review-tests--state session-file file id)
+                             '(delivered dropped)))
+              (should (= (length limen-review-tests--typed) 2))
+              (should (string-match-p "Delta\\?" (limen-review-tests--text
+                                                  (car limen-review-tests--typed))))
+              (should-not (string-match-p "And beta\\?" (limen-review-tests--text
+                                                         (car limen-review-tests--typed)))))
+          (delete-file transcript))))))
+
+(ert-deftest limen-review-resend-types-once-when-the-scan-before-typing-misses ()
+  "AC-8: a resend still absent after its scan before typing is typed once."
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (pcase-let* ((session-file (scholia-session-file "review"))
+                   (`(,id ,transcript) (limen-review-tests--resent session-file file)))
+        (unwind-protect
+            (progn
+              (limen-review-tests--agent "idle")
+              (should (= (length limen-review-tests--typed) 1))
+              (limen-review-tests--agent "working")
+              (limen-review-tests--agent "idle")
+              (should (= (length limen-review-tests--typed) 1))
+              (limen-review-tests--await-scans)
+              (should (= (length limen-review-tests--typed) 2))
+              (should (string-match-p (regexp-quote (format "[%s] And beta?" id))
+                                      (limen-review-tests--text
+                                       (car limen-review-tests--typed))))
+              (should (equal (limen-review-tests--state session-file file id)
+                             '(typed typing)))
+              (limen-review-tests--agent "working")
+              (limen-review-tests--agent "idle")
+              (should (= (length limen-review-tests--typed) 2)))
+          (delete-file transcript))))))
+
+(ert-deftest limen-review-resend-without-rg-types-at-once ()
+  "AC-8: with no rg to scan with, a resend types as soon as the agent takes it."
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (let* ((limen-review-rg-program "limen-review-tests-no-rg")
+             (session-file (scholia-session-file "review"))
+             (root (scholia-db-add-root session-file file 1 2 "Why alpha?")))
+        (limen-review-tests--bound session-file)
+        (limen-review-tests--agent "idle")
+        (limen-review-tests--session-start "s1")
+        (let ((id (scholia-db-annotation-id
+                   (limen-review-accept "review" file (scholia-db-annotation-id root)
+                                        "And beta?"))))
+          (funcall (nth 3 (car limen-review-tests--typed)) nil)
+          (limen-review-tests--agent "working")
+          (limen-review-resend "review" id)
+          (should (= (length limen-review-tests--typed) 1))
+          (limen-review-tests--agent "idle")
+          (should (= (length limen-review-tests--typed) 2))
+          (should (equal (limen-review-tests--state session-file file id)
+                         '(typed typing))))))))
 
 ;;; Ingest
 
