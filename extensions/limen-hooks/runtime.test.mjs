@@ -263,6 +263,25 @@ test("Hooks leave out what the harness does not expose", async () => {
   assert.equal("last_assistant_message" in stop, false);
 });
 
+test("Hooks stop an Oh My Pi turn at its final agent_end, once", async () => {
+  const pi = fakePi();
+  const hooks = fakeSpawn();
+  const context = fakeContext("/sessions/omp-1.jsonl");
+  const fire = (event, fields = {}) => pi.handlers.get(event)({ type: event, ...fields }, context);
+
+  await createLimenHooks({ env: { LIMEN_PROVIDER: "omp" }, spawn: hooks.spawn })(pi);
+  await fire("before_agent_start", { prompt: "[b2] rename it" });
+  await fire("agent_end", { willContinue: true, messages: [] });
+  await fire("agent_end", { messages: [assistant("stop", { type: "text", text: "Renamed." })] });
+  await fire("agent_settled", { aborted: false });
+  await waitFor(() => hooks.calls.length === 2 && hooks.calls.every(({ payload }) => payload));
+
+  const [prompt, stop] = hooks.calls.map(({ payload }) => payload);
+  assert.equal(stop.hook_event_name, "Stop");
+  assert.equal(stop.prompt_id, prompt.prompt_id);
+  assert.equal(stop.last_assistant_message, "Renamed.");
+});
+
 function fakeTerminal() {
   const written = [];
   return { written, write: (text) => written.push(text) };

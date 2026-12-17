@@ -181,6 +181,18 @@ export function createLimenHooks(options = {}) {
   const status = createStatusReporter(options);
   const turn = createTurn();
   const callHook = (event, fields) => callTurnHook(event, { ...turn.fields(), ...fields });
+  const env = options.env ?? process.env;
+  const endsAtAgentEnd = (env.LIMEN_PROVIDER ?? options.harness ?? harnessName()) === "omp";
+  let stoppedAtEnd = false;
+  const stop = (context) => {
+    status.settle("done");
+    callHook("Stop", {
+      stop_hook_active: false,
+      ...sessionFields(context),
+      ...usageFields(context),
+      ...turn.settle(),
+    });
+  };
 
   return async function limenHooks(pi) {
     if (pi[LOADED]) return;
@@ -198,6 +210,7 @@ export function createLimenHooks(options = {}) {
 
     pi.on("before_agent_start", async (event, context) => {
       status.settle("working");
+      stoppedAtEnd = false;
       turn.start();
       const answer = await callHook("UserPromptSubmit", {
         prompt: event?.prompt,
@@ -227,16 +240,20 @@ export function createLimenHooks(options = {}) {
       });
     });
 
-    pi.on("agent_end", (event) => turn.end(event?.messages));
+    pi.on("agent_end", (event, context) => {
+      turn.end(event?.messages);
+      if (endsAtAgentEnd && !event?.willContinue) {
+        stoppedAtEnd = true;
+        stop(context);
+      }
+    });
 
     pi.on("agent_settled", (_event, context) => {
-      status.settle("done");
-      callHook("Stop", {
-        stop_hook_active: false,
-        ...sessionFields(context),
-        ...usageFields(context),
-        ...turn.settle(),
-      });
+      if (stoppedAtEnd) {
+        stoppedAtEnd = false;
+        return;
+      }
+      stop(context);
     });
 
     pi.on("model_select", (event, context) => {
