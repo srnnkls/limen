@@ -10,10 +10,12 @@
 
 ;;; Commentary:
 
-;; Registers read-only `annotation.*' operations over scholia's sessions,
-;; adds an `annotations' section to `context.get', names the visible
-;; sessions in the header of a Herdr message, and lets the message field
-;; carry annotations above the message.  Requires scholia.
+;; Registers `annotation.*' operations over scholia's sessions, which
+;; read annotations and threads, answer a thread and root a new one,
+;; with Emacs commands for the last two; adds an `annotations' section
+;; to `context.get', names the visible sessions in the header of a Herdr
+;; message, and lets the message field carry annotations above the
+;; message.  Requires scholia.
 
 ;;; Code:
 
@@ -46,6 +48,19 @@
 (declare-function scholia-db-annotation-review-agent "ext:scholia-db" (annotation))
 (declare-function scholia-db-annotation-sends "ext:scholia-db" (annotation))
 (declare-function scholia-db-send-session-id "ext:scholia-db" (send))
+(declare-function scholia-db-make-id "ext:scholia-db" ())
+(declare-function scholia-db-make-annotation "ext:scholia-db"
+                  (id text beg end annotated-text &optional color position reply-to))
+(declare-function scholia-db-annotation-set-agent "ext:scholia-db"
+                  (annotation agent session-id &optional prompt-id))
+(declare-function scholia-db-add-reply "ext:scholia-db" (session-file file reply))
+(declare-function scholia-db-add-reply-with-send "ext:scholia-db"
+                  (session-file file reply send))
+(declare-function scholia-db-add-root "ext:scholia-db"
+                  (session-file file start-line end-line text &rest fields))
+(declare-function scholia-reload-annotations "ext:scholia-core"
+                  (file &optional session))
+(declare-function scholia-chain-at-point "ext:scholia-core" ())
 (declare-function scholia-export-turn-reference "ext:scholia-export" (turn))
 (declare-function scholia-export-thread-reference "ext:scholia-export" (root file))
 (declare-function scholia-export-thread-payload "ext:scholia-export"
@@ -97,17 +112,23 @@
                        (file-exists-p (scholia-session-file name))))
                 (scholia-effective-sessions))))
 
+(defun limen-scholia--project-session (root)
+  "Return the session the project at ROOT is assigned to, or nil."
+  (and root
+       (cdr (seq-find (lambda (entry)
+                        (equal (scholia--directory-name (car entry))
+                               (scholia--directory-name root)))
+                      (append scholia-project-sessions
+                              (scholia-stored-assignments))))))
+
 (defun limen-scholia--target-p (name root)
   "Return non-nil when NAME is the global or ROOT project write target."
   (or (equal name (scholia-session-default-name))
-      (and root
-           (equal name
-                  (cdr (seq-find
-                        (lambda (entry)
-                          (equal (scholia--directory-name (car entry))
-                                 (scholia--directory-name root)))
-                        (append scholia-project-sessions
-                                (scholia-stored-assignments))))))))
+      (and root (equal name (limen-scholia--project-session root)))))
+
+(defun limen-scholia--write-target (root)
+  "Return the session the project at ROOT writes to."
+  (or (limen-scholia--project-session root) (scholia-session-default-name)))
 
 (defun limen-scholia--confined-files (name root)
   "Return the files of session NAME allowed below ROOT."
@@ -342,27 +363,174 @@ the one it names."
                  (scholia-export-thread-payload
                   (limen-scholia--thread-session thread) file turns id))))))
 
+(defun limen-scholia--text (arguments)
+  "Return ARGUMENTS' text, or signal invalid arguments when it is blank."
+  (let ((text (alist-get 'text arguments)))
+    (when (string-blank-p text)
+      (signal 'limen-invalid-arguments '("The text field must not be empty")))
+    text))
+
 (defun limen-scholia--reply-operation (arguments context)
   "Append ARGUMENTS' text as a turn under the thread of the id they name.
 The turn is authored by CONTEXT's calling agent and recorded delivered
 to its receiver session, or authored by the user without one."
-  (ignore arguments context)
-  (error "Not implemented"))
+  (let* ((id (alist-get 'id arguments))
+         (text (limen-scholia--text arguments))
+         (thread (limen-scholia--find-thread id (limen-request-project-root context)))
+         (session (limen-scholia--thread-session thread))
+         (session-file (scholia-session-file session))
+         (file (limen-scholia--thread-file thread))
+         (agent (limen-request-calling-agent context))
+         (receiver (and agent (limen-review-agent-receiver agent)))
+         (reply (scholia-db-make-annotation (scholia-db-make-id) text
+                                            nil nil nil nil nil id)))
+    (cond
+     (receiver
+      (let ((name (limen-calling-agent-name agent))
+            (session-id (limen-review-receiver-session-id receiver)))
+        (scholia-db-add-reply-with-send
+         session-file file (scholia-db-annotation-set-agent reply name session-id)
+         (limen-review-delivered-send name receiver))
+        (scholia-reload-annotations file session)
+        (limen-review-note-reply session-id)))
+     (t
+      (scholia-db-add-reply
+       session-file file
+       (if agent
+           (scholia-db-annotation-set-agent reply (limen-calling-agent-name agent) nil)
+         reply))
+      (scholia-reload-annotations file session)))
+    `((id . ,(scholia-db-annotation-id reply))
+      (thread . ,(scholia-db-annotation-id
+                  (car (limen-scholia--thread-turns thread)))))))
 
 (defun limen-scholia--parse-range (value)
   "Return the file and lines VALUE, a FILE:LINE[-LINE] string, names.
 The result is a list (FILE LINE END-LINE); signal
 `limen-invalid-arguments' when VALUE has another shape."
-  (ignore value)
-  (error "Not implemented"))
+  (save-match-data
+    (if (and (stringp value)
+             (string-match "\\`\\(.+\\):\\([1-9][0-9]*\\)\\(?:-\\([1-9][0-9]*\\)\\)?\\'"
+                           value))
+        (let* ((file (match-string 1 value))
+               (line (string-to-number (match-string 2 value)))
+               (end (if (match-beginning 3)
+                        (string-to-number (match-string 3 value))
+                      line)))
+          (if (< end line)
+              (signal 'limen-invalid-arguments
+                      (list (format "The range %s ends before it starts" value)))
+            (list file line end)))
+      (signal 'limen-invalid-arguments
+              (list (format "Expected FILE:LINE[-LINE], got %s" value))))))
+
+(defun limen-scholia--bound-session (agent)
+  "Return the first session bound to calling AGENT, or nil."
+  (let ((name (limen-calling-agent-name agent)))
+    (seq-find (lambda (session) (equal (limen-review-binding session) name))
+              (limen-scholia--sessions))))
+
+(defun limen-scholia--add-file (path root)
+  "Return the existing file PATH names below ROOT, or signal it failed."
+  (let ((file (or (limen-project-path path root)
+                  (signal 'limen-operation-failed
+                          (list "Path is outside the project or denied")))))
+    (unless (file-regular-p file)
+      (signal 'limen-operation-failed (list (format "No file %s" path))))
+    file))
 
 (defun limen-scholia--add-operation (arguments context)
   "Create a thread root on the range ARGUMENTS name below CONTEXT's root.
 The root goes to ARGUMENTS' session, else the session bound to the
 calling agent, else the project's write target; ARGUMENTS' agent sets
 the root's `:review-agent'."
-  (ignore arguments context)
-  (error "Not implemented"))
+  (pcase-let* ((root (limen-request-project-root context))
+               (`(,path ,line ,end) (limen-scholia--parse-range
+                                     (alist-get 'range arguments)))
+               (file (limen-scholia--add-file path root))
+               (text (limen-scholia--text arguments))
+               (agent (limen-request-calling-agent context))
+               (session (if-let* ((name (alist-get 'session arguments)))
+                            (limen-scholia--require-session name)
+                          (or (and agent (limen-scholia--bound-session agent))
+                              (limen-scholia--write-target root))))
+               (receiver (and agent (limen-review-agent-receiver agent)))
+               (fields (append
+                        (and agent
+                             (scholia-db-annotation-set-agent
+                              nil (limen-calling-agent-name agent)
+                              (and receiver
+                                   (limen-review-receiver-session-id receiver))))
+                        (when-let* ((review-agent (alist-get 'agent arguments)))
+                          (list :review-agent review-agent))))
+               (stored (condition-case nil
+                           (apply #'scholia-db-add-root (scholia-session-file session)
+                                  file line end text fields)
+                         (args-out-of-range
+                          (signal 'limen-invalid-arguments
+                                  (list (format "Lines %d-%d are outside %s"
+                                                line end path)))))))
+    (scholia-reload-annotations file session)
+    `((id . ,(scholia-db-annotation-id stored))
+      (session . ,session)
+      (file . ,file)
+      (line . ,line))))
+
+(defun limen-scholia--user-request ()
+  "Return a request acting as the user in the current buffer's project."
+  (limen-make-request :project-root (limen--project-root default-directory)))
+
+(defun limen-scholia--read-turn-id ()
+  "Return the id of the turn point is on, or signal a user error."
+  (if-let* ((thread (and (fboundp 'scholia-chain-at-point)
+                         (scholia-chain-at-point))))
+      (scholia-db-annotation-id (plist-get thread :turn))
+    (user-error "No annotation at point")))
+
+;;;###autoload
+(defun limen-annotation-reply (id text)
+  "Answer the turn ID with TEXT as the user, through `annotation.reply'.
+Interactively, ID is the turn point is on."
+  (interactive (list (limen-scholia--read-turn-id) (read-string "Reply: ")))
+  (limen-scholia--reply-operation `((id . ,id) (text . ,text))
+                                  (limen-scholia--user-request)))
+
+(defun limen-scholia--read-range ()
+  "Return the FILE:LINE[-LINE] range of the region or the current line."
+  (let* ((file (or (buffer-file-name (buffer-base-buffer))
+                   (user-error "Buffer visits no file")))
+         (beg (if (use-region-p) (region-beginning) (point)))
+         (end (if (use-region-p) (region-end) (point)))
+         (first (line-number-at-pos beg t))
+         (last (line-number-at-pos
+                (if (and (> end beg) (save-excursion (goto-char end) (bolp)))
+                    (1- end)
+                  end)
+                t)))
+    (if (= first last)
+        (format "%s:%d" file first)
+      (format "%s:%d-%d" file first last))))
+
+;;;###autoload
+(defun limen-annotation-add (range text &optional session agent)
+  "Root a thread saying TEXT on RANGE as the user, through `annotation.add'.
+RANGE is FILE:LINE[-LINE].  SESSION names the session it goes to, else
+the project's write target, and AGENT the herdr agent it talks to.
+Interactively, RANGE is the region's lines or the current line, and a
+prefix argument reads SESSION and AGENT."
+  (interactive
+   (list (limen-scholia--read-range)
+         (read-string "Annotation: ")
+         (and current-prefix-arg
+              (completing-read "Session: " (limen-scholia--sessions) nil t))
+         (and current-prefix-arg
+              (let ((name (read-string "Agent (empty for none): ")))
+                (and (not (string-empty-p name)) name)))))
+  (limen-scholia--add-operation
+   `((range . ,range) (text . ,text)
+     ,@(and session `((session . ,session)))
+     ,@(and agent `((agent . ,agent))))
+   (limen-scholia--user-request)))
 
 (defun limen-scholia--context-section (context)
   "Return the annotations section of `context.get' for CONTEXT, or nil."
@@ -550,6 +718,32 @@ Nil comes back where SCOPE takes none."
                       :description "Restrict the rendering to one file.")
                (:name "format" :type string :enum ,limen-scholia--formats
                       :description "Export format; defaults to rustc."))
+ :enabled-p (lambda (_context) limen-scholia-available-p))
+
+(limen-register-operation
+ "annotation.reply" #'limen-scholia--reply-operation
+ :command "annotations reply"
+ :description "Answer a thread or turn id; an agent's turn is recorded as delivered to it."
+ :effect 'write
+ :parameters '((:name "id" :type string :required t
+                      :description "Thread or turn id the turn answers.")
+               (:name "text" :type string :required t
+                      :description "Text of the turn."))
+ :enabled-p (lambda (_context) limen-scholia-available-p))
+
+(limen-register-operation
+ "annotation.add" #'limen-scholia--add-operation
+ :command "annotations add"
+ :description "Root a thread on FILE:LINE[-LINE] of a project file."
+ :effect 'write
+ :parameters '((:name "range" :type string :required t
+                      :description "FILE:LINE or FILE:LINE-LINE, the file below the project.")
+               (:name "text" :type string :required t
+                      :description "Text of the root.")
+               (:name "session" :type string
+                      :description "Session name; defaults to the one bound to the calling agent, else the project's.")
+               (:name "agent" :type string
+                      :description "Herdr agent the thread talks to, over the session's."))
  :enabled-p (lambda (_context) limen-scholia-available-p))
 
 (setf (alist-get "annotations" limen-context-sections nil nil #'equal)
