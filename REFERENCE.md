@@ -116,7 +116,7 @@ Loading it tries to load scholia; when that fails, the operations stay disabled 
 | Command | Does |
 | --- | --- |
 | `limen-annotation-add` | root a thread on the region's lines, or the current line, as the user through `annotation.add`; with a prefix argument, read the session and the agent the thread talks to |
-| `limen-annotation-reply` | answer the turn at point as the user through `annotation.reply`; the turn goes to the agent with the thread's next send |
+| `limen-annotation-reply` | answer the turn at point as the user through `annotation.reply`; while `limen-review-mode` is on, a turn in a thread with an agent is queued for it |
 
 A message field of a session `scholia-review-send-function` takes, under `limen-review-mode`,
 hands the annotations `C-c C-a` picks to review and carries none of them itself.
@@ -621,7 +621,7 @@ limen annotations export --session NAME [--path PATH] [--format rustc|diff|integ
 | `sessions` | `annotation.sessions` | sessions with their project-confined file counts |
 | `list` | `annotation.list` | annotations of the visible sessions or `--session`; each record names its `thread` and `status`. `--open` keeps threads whose last turn is not an agent's, `--mine` threads bound or sent to the calling agent; either keeps every turn of a thread it selects |
 | `show` | `annotation.show` | the thread of a thread or turn id: `thread`, `reference`, `anchor`, `turns` (`id`, `author`, `author_kind`, `status`, `text`, `marked`) and `text`, the reference form with the named turn marked `▶`; `--since` keeps the turns after the one it names |
-| `reply` | `annotation.reply` | answer a thread or turn id: `id`, `thread`. From an agent, the turn is the agent's and recorded delivered to its session |
+| `reply` | `annotation.reply` | answer a thread or turn id: `id`, `thread`. From an agent, the turn is the agent's and recorded delivered to its session; from the user, while `limen-review-mode` is on, it answers the thread's last turn and is queued for the thread's agent |
 | `add` | `annotation.add` | root a thread on whole lines of a project file: `id`, `session`, `file`, `line`. The session defaults to the one bound to the calling agent, else the project's; `--agent` names the agent the thread talks to. Text after `--` may start with `-` |
 | `export` | `annotation.export` | render a session through scholia's formatters |
 
