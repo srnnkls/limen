@@ -245,15 +245,18 @@ With AGENT, the turn is that agent's, written from receiver session s1."
                                             `((id . ,(car ids))) context))
                      (car ids)))
       (let* ((since (limen-call "annotation.show"
-                                `((id . ,(nth 1 ids)) (since . ,(nth 1 ids)))
+                                `((id . ,(nth 2 ids)) (since . ,(car ids)))
                                 context))
              (text (alist-get 'text since)))
         (should (equal (limen-scholia-tests--ids (alist-get 'turns since))
-                       (last ids)))
+                       (cdr ids)))
         (should (string-prefix-p (alist-get 'reference shown) text))
-        (should (string-match-p (regexp-quote (format "[%s] Merge them." (nth 2 ids)))
+        (should (string-match-p (regexp-quote (format "[%s] Because.\n  — reviewer"
+                                                      (nth 1 ids)))
                                 text))
-        (should-not (string-match-p (regexp-quote "Because.") text)))
+        (should (string-match-p (regexp-quote (format "▶ [%s] Merge them." (nth 2 ids)))
+                                text))
+        (should-not (string-match-p (regexp-quote "Why both?") text)))
       (should-error (limen-call "annotation.show" '((id . "missing")) context)
                     :type 'limen-invalid-arguments)
       (should-error (limen-call "annotation.show"
