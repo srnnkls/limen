@@ -829,6 +829,51 @@ snapshot is taken, then waits before searching it."
             (when (file-exists-p path)
               (delete-file path))))))))
 
+(ert-deftest limen-review-resend-joining-a-scan-that-delivers-releases-the-agent ()
+  "AC-8: the running scan confirming the last pending turn still calls the resend back."
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (pcase-let* ((session-file (scholia-session-file "review"))
+                   (`(,id ,transcript) (limen-review-tests--resent session-file file))
+                   (limen-review-rg-program
+                    (limen-review-tests--slow-rg (file-name-directory transcript))))
+        (unwind-protect
+            (progn
+              (with-temp-file transcript
+                (insert (limen-fixtures-transcript
+                         'claude (format "[%s] And beta?" id) "unrelated")))
+              (should (limen-review-scan (limen-review--scan-receiver "s1")))
+              (while (not (file-exists-p (concat transcript ".snapped")))
+                (accept-process-output nil 0.01))
+              (limen-review-tests--agent "idle")
+              (limen-review-tests--await-scans)
+              (should-not (gethash "reviewer" limen-review--busy))
+              (should (= (length limen-review-tests--typed) 1))
+              (should (equal (limen-review-tests--state session-file file id)
+                             '(delivered dropped))))
+          (dolist (path (list transcript (concat transcript ".snapped")
+                              (concat transcript ".snapshot")))
+            (when (file-exists-p path)
+              (delete-file path))))))))
+
+(ert-deftest limen-review-failed-typing-to-an-idle-agent-types-its-next-turn ()
+  "AC-7: a request herdr failed leaves the idle agent free for the next turn."
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (let* ((session-file (scholia-session-file "review"))
+             (root (scholia-db-add-root session-file file 1 2 "Why alpha?"))
+             (other (scholia-db-add-root session-file file 3 3 "Why gamma?")))
+        (limen-review-tests--bound session-file)
+        (limen-review-tests--agent "idle")
+        (limen-review-tests--session-start "s1")
+        (limen-review-accept "review" file (scholia-db-annotation-id root) "And beta?")
+        (should (= (length limen-review-tests--typed) 1))
+        (funcall (nth 4 (car limen-review-tests--typed)) '(herdr-error "No herdr socket"))
+        (limen-review-accept "review" file (scholia-db-annotation-id other) "And delta?")
+        (should (= (length limen-review-tests--typed) 2))
+        (should (string-match-p "And delta\\?"
+                                (limen-review-tests--text (car limen-review-tests--typed))))))))
+
 (ert-deftest limen-review-resend-without-rg-types-at-once ()
   "AC-8: with no rg to scan with, a resend types as soon as the agent takes it."
   (limen-review-tests--with-store file
