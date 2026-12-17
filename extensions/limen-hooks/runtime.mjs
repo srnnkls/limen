@@ -43,6 +43,11 @@ function lastAssistantText(messages) {
   return text === "" ? undefined : text;
 }
 
+function abortedRun(messages) {
+  const final = [...(messages ?? [])].reverse().find((message) => message?.role === "assistant");
+  return final?.stopReason === "aborted";
+}
+
 function createTurn() {
   let promptId;
   let answer;
@@ -56,8 +61,8 @@ function createTurn() {
     end(messages) {
       answer = lastAssistantText(messages) ?? answer;
     },
-    settle() {
-      const settled = { ...fields(), last_assistant_message: answer };
+    settle(aborted) {
+      const settled = { ...fields(), last_assistant_message: aborted ? undefined : answer };
       promptId = undefined;
       answer = undefined;
       return settled;
@@ -184,13 +189,13 @@ export function createLimenHooks(options = {}) {
   const env = options.env ?? process.env;
   const endsAtAgentEnd = (env.LIMEN_PROVIDER ?? options.harness ?? harnessName()) === "omp";
   let stoppedAtEnd = false;
-  const stop = (context) => {
+  const stop = (context, aborted) => {
     status.settle("done");
     callHook("Stop", {
       stop_hook_active: false,
       ...sessionFields(context),
       ...usageFields(context),
-      ...turn.settle(),
+      ...turn.settle(aborted),
     });
   };
 
@@ -244,16 +249,16 @@ export function createLimenHooks(options = {}) {
       turn.end(event?.messages);
       if (endsAtAgentEnd && !event?.willContinue) {
         stoppedAtEnd = true;
-        stop(context);
+        stop(context, abortedRun(event?.messages));
       }
     });
 
-    pi.on("agent_settled", (_event, context) => {
+    pi.on("agent_settled", (event, context) => {
       if (stoppedAtEnd) {
         stoppedAtEnd = false;
         return;
       }
-      stop(context);
+      stop(context, event?.aborted === true);
     });
 
     pi.on("model_select", (event, context) => {
