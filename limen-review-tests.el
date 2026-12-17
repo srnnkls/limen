@@ -620,6 +620,24 @@ writes to session review."
                 (should-not (gethash "send-b2" limen-review--missed)))
             (delete-file file)))))))
 
+(ert-deftest limen-review-scan-waits-for-an-ended-scan-s-sentinel ()
+  "A scan whose process ended but whose sentinel has not run is still in flight."
+  (limen-review-tests--with-state
+    (let ((file (limen-fixtures-transcript-file 'claude "[x9] Other" "[a1] Why?"))
+          (ended (make-process :name "limen-review-tests-ended" :command '("true")
+                               :sentinel #'ignore :noquery t)))
+      (unwind-protect
+          (progn
+            (while (process-live-p ended)
+              (accept-process-output ended 0.05))
+            (limen-review-tests--index (limen-review-tests--delivery "a1" "Why?"))
+            (let ((receiver (limen-review-tests--receiver file)))
+              (setf (limen-review-scan-process (limen-review--scan-state "s1")) ended)
+              (should-not (limen-review-scan receiver))
+              (should (eq (limen-review-scan-again (gethash "s1" limen-review--scans))
+                          receiver))))
+        (delete-file file)))))
+
 (ert-deftest limen-review-scan-runs-once-per-receiver-and-again-after ()
   (limen-review-tests--with-state
     (let ((file (limen-fixtures-transcript-file 'claude "[x9] Other" "[a1] Why?"))

@@ -1462,7 +1462,7 @@ there is nothing to scan.  Return the process started, or nil."
          (transcript (or (limen-review-receiver-transcript receiver)
                          (seq-some #'limen-review-delivery-transcript deliveries)))
          (scan (and deliveries (limen-review--scan-state id))))
-    (cond ((and scan (process-live-p (limen-review-scan-process scan)))
+    (cond ((and scan (limen-review-scan-process scan))
            (setf (limen-review-scan-again scan) receiver)
            (when then
              (push then (limen-review-scan-waiting scan)))
