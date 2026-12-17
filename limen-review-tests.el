@@ -326,5 +326,123 @@ KEYS may set :status, :session, :path and :agent."
               (should-not scholia-thread-status-function))
           (limen-review-mode -1))))))
 
+(defmacro limen-review-tests--starting (bindings &rest body)
+  "Run BODY recording session bindings into BINDINGS and refusing to type.
+Harnesses claude and pi answer limen hooks, codex does not; the project
+writes to session review."
+  (declare (indent 1) (debug (symbolp body)))
+  `(cl-letf (((symbol-function 'scholia-session-file)
+              (lambda (&optional name) (concat "/sessions/" name)))
+             ((symbol-function 'scholia-session-name-p) #'stringp)
+             ((symbol-function 'scholia-db-set-session-value)
+              (lambda (file key value) (push (list file key value) ,bindings) value))
+             ((symbol-function 'limen-scholia-write-target) (lambda (_root) "review"))
+             ((symbol-function 'limen-review--hooked-harness-p)
+              (lambda (kind) (member (format "%s" kind) '("claude" "pi"))))
+             ((symbol-function 'herdr-agent-list) (lambda (&rest _) nil))
+             ((symbol-function 'herdr-request-async)
+              (lambda (&rest _) (error "Typed during review start")))
+             ((symbol-function 'herdr-input-send)
+              (lambda (&rest _) (error "Typed during review start"))))
+     ,@body))
+
+(defun limen-review-tests--start (arguments &optional caller)
+  (limen-review--start-operation
+   arguments (limen-make-request :interface 'cli :project-root "/src/project"
+                                 :caller caller)))
+
+(ert-deftest limen-review-start-binds-a-running-hooked-agent ()
+  (limen-review-tests--with-state
+    (let (bindings)
+      (limen-review--on-herdr-event limen-review-tests--socket "snapshot"
+                                    (limen-review-tests--entry "t7" "reviewer"))
+      (limen-review-tests--starting bindings
+        (should (equal (limen-review-tests--start '((session . "notes")
+                                                    (agent . "reviewer")))
+                       `((session . "notes")
+                         (agent (name . "reviewer")
+                                (server . ,(limen-review-tests--server))
+                                (terminal . "t7"))
+                         (created . :json-false))))
+        (should (equal bindings '(("/sessions/notes" "review-agent" "reviewer"))))
+        (should (equal (alist-get 'session
+                                  (limen-review-tests--start '((agent . "reviewer"))))
+                       "review"))))))
+
+(ert-deftest limen-review-start-refuses-an-agent-without-hooks ()
+  (limen-review-tests--with-state
+    (let (bindings)
+      (limen-review--on-herdr-event limen-review-tests--socket "snapshot"
+                                    (limen-review-tests--entry "t8" "coder"
+                                                               :agent "codex"))
+      (limen-review-tests--starting bindings
+        (should-error (limen-review-tests--start '((agent . "coder")))
+                      :type 'limen-operation-failed)
+        (should-error (limen-review-tests--start '((agent . "nobody")))
+                      :type 'limen-invalid-arguments)
+        (should-error (limen-review-tests--start '((agent . "coder")
+                                                   (harness . "claude")))
+                      :type 'limen-invalid-arguments)
+        (should-not bindings)))))
+
+(ert-deftest limen-review-start-binds-the-calling-agent-and-needs-one ()
+  (limen-review-tests--with-state
+    (let ((limen-calling-agent-functions '(limen-review--cached-agent-name))
+          bindings)
+      (limen-review--on-herdr-event limen-review-tests--socket "snapshot"
+                                    (limen-review-tests--entry "t7" "reviewer"))
+      (limen-review-tests--starting bindings
+        (should-error (limen-review-tests--start nil)
+                      :type 'limen-invalid-arguments)
+        (should-not bindings)
+        (should (equal (alist-get 'name
+                                  (alist-get 'agent
+                                             (limen-review-tests--start
+                                              nil (limen--make-caller
+                                                   :server limen-review-tests--socket
+                                                   :terminal "t7"))))
+                       "reviewer"))
+        (should (equal bindings '(("/sessions/review" "review-agent" "reviewer"))))))))
+
+(ert-deftest limen-review-start-launches-an-agent-of-a-hooked-harness ()
+  (limen-review-tests--with-state
+    (let (bindings started)
+      (limen-review-tests--starting bindings
+        (cl-letf (((symbol-function 'herdr-agent-start)
+                   (lambda (kind name &rest keys)
+                     (push (list kind name (plist-get keys :project-root)) started)
+                     (list :name (concat name "-2") :server "/tmp/alpha.sock"
+                           :terminal "t9")))
+                  ((symbol-function 'herdr-agent-session-name)
+                   (lambda (session) (plist-get session :name)))
+                  ((symbol-function 'herdr-agent-session-server)
+                   (lambda (session) (plist-get session :server)))
+                  ((symbol-function 'herdr-agent-session-terminal)
+                   (lambda (session) (plist-get session :terminal))))
+          (should-error (limen-review-tests--start '((harness . "codex")))
+                        :type 'limen-operation-failed)
+          (should-not started)
+          (let ((result (limen-review-tests--start '((session . "Perf Notes")
+                                                     (harness . "claude")))))
+            (should (equal started '(("claude" "review-perf-notes" "/src/project"))))
+            (should (equal (alist-get 'agent result)
+                           '((name . "review-perf-notes-2")
+                             (server . "/tmp/alpha.sock") (terminal . "t9"))))
+            (should (eq (alist-get 'created result) t))
+            (should (equal bindings
+                           '(("/sessions/Perf Notes" "review-agent"
+                              "review-perf-notes-2"))))))))))
+
+(ert-deftest limen-review-hooked-harness-needs-a-transport-and-hooks ()
+  (let (asked)
+    (cl-letf (((symbol-function 'limen-hooks-installed-p)
+               (lambda (provider &optional specs)
+                 (push (cons provider specs) asked)
+                 (eq provider 'claude))))
+      (should (limen-review--hooked-harness-p "claude"))
+      (should (equal asked `((claude . ,limen-review--events))))
+      (should-not (limen-review--hooked-harness-p "codex"))
+      (should-not (limen-review--hooked-harness-p "bash")))))
+
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

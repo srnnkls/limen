@@ -18,6 +18,7 @@ Commands:
   buffer       Work with Emacs buffers
   compile      Inspect Emacs compilation buffers
   annotations  Inspect and answer scholia annotation threads
+  review       Hold review threads with a Herdr agent
   windows      List Emacs windows
   diagnostics  List Flymake diagnostics
   projects     List known projects
@@ -251,6 +252,36 @@ Options:
 EOF
 }
 
+review_help() {
+    cat <<'EOF'
+Hold review threads with a Herdr agent.
+
+Usage: limen review <COMMAND>
+
+Commands:
+  start [OPTIONS]  Bind a scholia session to an agent
+
+Options:
+  -h, --help  Print help
+EOF
+}
+
+review_start_help() {
+    cat <<'EOF'
+Bind a scholia session to a Herdr agent whose harness runs Limen's hooks.
+Without --agent or --harness, the agent making the call is bound; nothing
+is typed to the agent.
+
+Usage: limen review start [OPTIONS]
+
+Options:
+      --session <NAME>  Session; defaults to the project's
+      --agent <NAME>    Running Herdr agent
+      --harness <KIND>  Start a new agent of this harness, such as claude
+  -h, --help            Print help
+EOF
+}
+
 buffer_help() {
     cat <<'EOF'
 Work with Emacs buffers.
@@ -427,6 +458,7 @@ show_help() {
                 buffer) buffer_help ;;
                 compile) compile_help ;;
                 annotations) annotations_help ;;
+                review) review_help ;;
                 windows) windows_help ;;
                 diagnostics) diagnostics_help ;;
                 projects) projects_help ;;
@@ -451,6 +483,7 @@ show_help() {
                 "annotations show") annotations_show_help ;;
                 "annotations reply") annotations_reply_help ;;
                 "annotations add") annotations_add_help ;;
+                "review start") review_start_help ;;
                 "annotations export") annotations_export_help ;;
                 *) usage help ;;
             esac
@@ -844,6 +877,43 @@ case ${1-} in
                 arguments="{$argument_fields}"
                 ;;
             *) usage annotations_help ;;
+        esac
+        ;;
+    review)
+        case ${2-} in
+            ''|-h|--help)
+                [ "$#" -le 2 ] || usage review_help
+                review_help
+                exit 0
+                ;;
+            start)
+                case ${3-} in -h|--help) [ "$#" -eq 3 ] || usage review_start_help; review_start_help; exit 0 ;; esac
+                method=call
+                operation=review.start
+                argument_fields=
+                session_seen=
+                agent_seen=
+                shift 2
+                while [ "$#" -gt 0 ]; do
+                    case $1 in
+                        --session)
+                            [ "$#" -ge 2 ] && [ -z "$session_seen" ] || usage review_start_help
+                            session_seen=true
+                            add_string_argument session "$2"
+                            shift 2
+                            ;;
+                        --agent|--harness)
+                            [ "$#" -ge 2 ] && [ -z "$agent_seen" ] || usage review_start_help
+                            agent_seen=true
+                            add_string_argument "${1#--}" "$2"
+                            shift 2
+                            ;;
+                        *) usage review_start_help ;;
+                    esac
+                done
+                arguments="{$argument_fields}"
+                ;;
+            *) usage review_help ;;
         esac
         ;;
     buffer)

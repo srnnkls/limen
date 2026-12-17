@@ -29,11 +29,23 @@
 (require 'subr-x)
 (require 'limen)
 (require 'limen-hooks)
+(require 'limen-provider)
 (require 'limen-transcript)
 
 (declare-function herdr-agent-list-async "ext:herdr-agent"
                   (callback &optional errback server-key))
 (declare-function herdr-server-key "ext:herdr-core" ())
+(declare-function herdr-agent-list "ext:herdr-agent" (&optional server-key))
+(declare-function herdr-agent-start "ext:herdr-agent"
+                  (kind name &rest keys))
+(declare-function herdr-agent-session-name "ext:herdr-agent" (session))
+(declare-function herdr-agent-session-server "ext:herdr-agent" (session))
+(declare-function herdr-agent-session-terminal "ext:herdr-agent" (session))
+(declare-function limen-scholia-write-target "limen-scholia" (root))
+(declare-function scholia-session-list "ext:scholia-session" ())
+(declare-function scholia-session-name-p "ext:scholia-core" (name))
+(declare-function scholia-db-set-session-value "ext:scholia-db"
+                  (session-file key value))
 (declare-function scholia-session-file "ext:scholia-core" (&optional name))
 (declare-function scholia-db-files "ext:scholia-db" (session-file))
 (declare-function scholia-db-record "ext:scholia-db" (session-file file))
@@ -95,9 +107,9 @@ from the store and the last scan, never recorded.")
   "A herdr agent as the agent cache last heard of it.
 NAME is the durable herdr agent name threads and bindings store.
 SERVER is the herdr server key and TERMINAL the terminal id it runs in
-now, and STATUS the agent status herdr last reported, or nil for a
-terminal without one."
-  (name nil :read-only t) server terminal status)
+now, STATUS the agent status herdr last reported, or nil for a terminal
+without one, and HARNESS the kind of agent it is, such as \"claude\"."
+  (name nil :read-only t) server terminal status harness)
 
 (cl-defstruct (limen-review-receiver (:constructor limen-review--make-receiver))
   "One harness conversation of an agent, the receiver of typed turns.
@@ -215,16 +227,20 @@ This is the review feature's member of `limen-calling-agent-functions'."
                        limen-review--fallbacks))
     (remhash key table)))
 
+(defun limen-review--entry-agent (key name entry)
+  "Return agent NAME, which herdr ENTRY reports, in the pane KEY names."
+  (limen-review--make-agent
+   :name name :server (car key) :terminal (cdr key)
+   :status (alist-get 'agent_status entry)
+   :harness (limen-review--string (alist-get 'agent entry))))
+
 (defun limen-review--note-agent (key name entry)
   "Index agent NAME, which herdr ENTRY reports, in the pane KEY names."
   (when-let* ((previous (gethash key limen-review--panes))
               ((not (equal previous name))))
     (limen-review--forget-name previous key))
   (puthash key name limen-review--panes)
-  (puthash name (limen-review--make-agent
-                 :name name :server (car key) :terminal (cdr key)
-                 :status (alist-get 'agent_status entry))
-           limen-review--agents))
+  (puthash name (limen-review--entry-agent key name entry) limen-review--agents))
 
 (defun limen-review--entry-fallback (entry)
   "Return the fallback receiver herdr ENTRY's `agent_session' names, or nil.
@@ -351,8 +367,8 @@ Nil leaves the turns waiting for NAME queued."
 
 (defun limen-review-bind (session name)
   "Bind scholia SESSION to the herdr agent called NAME and return NAME."
-  (ignore session name)
-  (error "Not implemented"))
+  (scholia-db-set-session-value (scholia-session-file session)
+                                limen-review-binding-key name))
 
 (defun limen-review-thread-agent (root binding)
   "Return the herdr agent name the thread ROOT heads talks to, or nil.
@@ -361,16 +377,150 @@ bound to."
   (or (scholia-db-annotation-review-agent root) binding))
 
 (defun limen-review--hooked-harness-p (kind)
-  "Return non-nil when harness KIND answers limen hooks."
-  (ignore kind)
-  (error "Not implemented"))
+  "Return non-nil when harness KIND answers the hooks review needs.
+KIND is a harness name; one limen has no hook transport for answers none."
+  (when-let* ((provider (limen-provider kind))
+              ((limen-provider-hook-transport provider)))
+    (limen-hooks-installed-p (limen-provider-name provider) limen-review--events)))
+
+(defun limen-review--hooked-harnesses ()
+  "Return the names of the harnesses answering the hooks review needs."
+  (seq-filter #'limen-review--hooked-harness-p
+              (mapcar (lambda (provider) (symbol-name (limen-provider-name provider)))
+                      (limen-providers-with #'limen-provider-hook-transport))))
+
+(defun limen-review--listed-agents ()
+  "Return every agent the known herdr servers run, asking each at once.
+Only a command or a `limen' call may wait on herdr like this."
+  (when (progn (require 'herdr nil t) (fboundp 'herdr-agent-list))
+    (mapcan (lambda (server)
+              (delq nil
+                    (mapcar (lambda (entry)
+                              (when-let* ((name (limen-review--string
+                                                 (alist-get 'name entry)))
+                                          (pane (limen-review--string
+                                                 (alist-get 'terminal_id entry))))
+                                (limen-review--entry-agent (cons server pane)
+                                                           name entry)))
+                            (condition-case nil
+                                (herdr-agent-list server)
+                              (herdr-error nil)))))
+            (limen-review--known-servers))))
+
+(defun limen-review--find-agent (name)
+  "Return the `limen-review-agent' herdr runs as NAME, or nil.
+The agent cache answers first, else the known herdr servers are asked."
+  (or (limen-review-agent-named name)
+      (seq-find (lambda (agent) (equal (limen-review-agent-name agent) name))
+                (limen-review--listed-agents))))
+
+(defun limen-review--refuse-unhooked (harness)
+  "Signal `limen-operation-failed' unless HARNESS answers limen hooks."
+  (unless (and harness (limen-review--hooked-harness-p harness))
+    (signal 'limen-operation-failed
+            (list (format "Harness %s answers no limen hooks; install them first"
+                          (or harness "unknown"))))))
+
+(defun limen-review--new-agent-name (session)
+  "Return the herdr name to ask for an agent reviewing SESSION."
+  (let ((name (replace-regexp-in-string "[^a-z0-9_-]+" "-" (downcase session))))
+    (string-trim-right
+     (truncate-string-to-width (concat "review-" (string-trim name "-" "-")) 32)
+     "-")))
+
+(defun limen-review--start-agent (harness session root)
+  "Start a new agent of HARNESS reviewing SESSION in ROOT and return it."
+  (limen-review--refuse-unhooked harness)
+  (unless (progn (require 'herdr nil t) (fboundp 'herdr-agent-start))
+    (signal 'limen-operation-failed '("Starting an agent needs herdr.el")))
+  (let ((started (condition-case condition
+                     (herdr-agent-start harness (limen-review--new-agent-name session)
+                                        :project-root root :wait nil)
+                   (herdr-error
+                    (signal 'limen-operation-failed
+                            (list (format "Cannot start %s: %s" harness
+                                          (error-message-string condition))))))))
+    (limen-review--make-agent :name (herdr-agent-session-name started)
+                              :server (herdr-agent-session-server started)
+                              :terminal (herdr-agent-session-terminal started)
+                              :harness harness)))
+
+(defun limen-review--running-agent (name)
+  "Return the running agent NAME, refusing one whose harness has no hooks."
+  (let ((agent (or (limen-review--find-agent name)
+                   (signal 'limen-invalid-arguments
+                           (list (format "Unknown agent %s" name))))))
+    (limen-review--refuse-unhooked (limen-review-agent-harness agent))
+    agent))
 
 (defun limen-review--start-operation (arguments context)
   "Bind the session ARGUMENTS name to an agent for CONTEXT's caller.
 The agent is the one ARGUMENTS name, a new one of the harness they
-name, or the calling agent; nothing is typed."
-  (ignore arguments context)
-  (error "Not implemented"))
+name, or the calling agent; nothing is typed.  The session defaults to
+the project's write target."
+  (let* ((root (limen-request-project-root context))
+         (name (alist-get 'agent arguments))
+         (harness (alist-get 'harness arguments))
+         (session (or (alist-get 'session arguments)
+                      (limen-scholia-write-target root))))
+    (when (and name harness)
+      (signal 'limen-invalid-arguments '("Name an agent or a harness, not both")))
+    (unless (scholia-session-name-p session)
+      (signal 'limen-invalid-arguments (list (format "Invalid session %s" session))))
+    (let ((agent (if harness
+                     (limen-review--start-agent harness session root)
+                   (limen-review--running-agent
+                    (or name
+                        (when-let* ((caller (limen-request-calling-agent context)))
+                          (limen-calling-agent-name caller))
+                        (signal 'limen-invalid-arguments
+                                '("Name an agent or a harness, or call from an agent")))))))
+      (limen-review-bind session (limen-review-agent-name agent))
+      `((session . ,session)
+        (agent (name . ,(limen-review-agent-name agent))
+               (server . ,(limen-review-agent-server agent))
+               (terminal . ,(limen-review-agent-terminal agent)))
+        (created . ,(if harness t :json-false))))))
+
+(defun limen-review--read-start ()
+  "Read the session and the agent or harness `limen-review-start' binds."
+  (require 'limen-scholia)
+  (let* ((default (limen-scholia-write-target (limen--project-root default-directory)))
+         (session (completing-read (format-prompt "Session" default)
+                                   (scholia-session-list) nil nil nil nil default))
+         (choices (append
+                   (mapcar (lambda (agent)
+                             (cons (limen-review-agent-name agent)
+                                   (list (limen-review-agent-name agent) nil)))
+                           (seq-filter (lambda (agent)
+                                         (limen-review--hooked-harness-p
+                                          (limen-review-agent-harness agent)))
+                                       (limen-review--listed-agents)))
+                   (mapcar (lambda (harness)
+                             (cons (format "new %s agent" harness) (list nil harness)))
+                           (limen-review--hooked-harnesses))))
+         (choice (cdr (assoc (completing-read "Agent: " choices nil t) choices))))
+    (cons session choice)))
+
+;;;###autoload
+(defun limen-review-start (session &optional agent harness)
+  "Bind scholia SESSION to herdr AGENT, or to a new agent of HARNESS.
+The binding is made through `review.start'; nothing is typed, and
+`limen-review-mode' is turned on.  Interactively, the session defaults
+to the project's, and the agent is one running a hooked harness or a
+new one."
+  (interactive (limen-review--read-start))
+  (let ((result (limen-review--start-operation
+                 `((session . ,session)
+                   ,@(and agent `((agent . ,agent)))
+                   ,@(and harness `((harness . ,harness))))
+                 (limen-make-request
+                  :project-root (limen--project-root default-directory)))))
+    (unless limen-review-mode
+      (limen-review-mode 1))
+    (message "Session %s reviews with %s" session
+             (alist-get 'name (alist-get 'agent result)))
+    result))
 
 ;;; Turn status
 
@@ -664,6 +814,21 @@ agents and their receiver sessions."
   (if limen-review-mode
       (limen-review--enable)
     (limen-review--disable)))
+
+(limen-register-operation
+ "review.start" #'limen-review--start-operation
+ :command "review start"
+ :description "Bind a scholia session to a hooked herdr agent, running or new; types nothing."
+ :effect 'write
+ :parameters '((:name "session" :type string
+                      :description "Session name; defaults to the project's.")
+               (:name "agent" :type string
+                      :description "Running herdr agent; defaults to the calling agent.")
+               (:name "harness" :type string
+                      :description "Harness of a new agent, such as claude."))
+ :enabled-p (lambda (_context)
+              (and (featurep 'limen-scholia)
+                   (bound-and-true-p limen-scholia-available-p))))
 
 (provide 'limen-review)
 ;;; limen-review.el ends here
