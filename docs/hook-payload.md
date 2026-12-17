@@ -18,6 +18,7 @@ hands the payload to every subscribed feature.
 | `session_id` | the harness's own id for the conversation |
 | `cwd` | the working directory the agent runs in |
 | `transcript_path` | the conversation file, when the harness writes one |
+| `prompt_id` | the prompt the event's turn answers, the same on every event of that turn: Claude Code's `prompt_id`, Codex's `turn_id`; absent when the harness sends none |
 
 ## The events
 

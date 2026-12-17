@@ -1007,8 +1007,8 @@ waits on it."
 Every event of one turn gives the same id: Claude's `prompt_id', Codex's
 `turn_id', the one the Pi extension mints.  Nil comes back for a
 payload without one."
-  (ignore provider payload)
-  (error "Not implemented"))
+  (let ((id (alist-get (if (equal provider "codex") 'turn_id 'prompt_id) payload)))
+    (and (stringp id) (not (string-empty-p id)) id)))
 
 (defun limen-hooks-output (request context)
   "Return the hook output for the CLI REQUEST in CONTEXT, or an empty string."
@@ -1033,7 +1033,9 @@ payload without one."
                    (limen-request-project-root context)))
            (answered (or session limen-hooks-answer-unattached))
            (turn-p (member event (limen-hooks--turn-context-events provider)))
-           (payload (append payload
+           (prompt-id (limen-hooks--prompt-id provider payload))
+           (payload (append (assq-delete-all 'prompt_id payload)
+                            (and prompt-id `((prompt_id . ,prompt-id)))
                             `((server . ,server) (pane . ,pane)
                               (context . ,(and answered
                                                (or turn-p

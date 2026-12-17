@@ -337,6 +337,86 @@
           (should (equal (car seen) `("codex" "Stop" nil nil nil nil ,root))))
       (delete-directory root t))))
 
+(defconst limen-hooks-tests--turn-fixtures
+  '(("claude"
+     ((hook_event_name . "UserPromptSubmit") (session_id . "c-1")
+      (transcript_path . "/tmp/c-1.jsonl") (cwd . "/") (permission_mode . "default")
+      (prompt . "[a1] look here") (prompt_id . "p-7"))
+     ((hook_event_name . "PreToolUse") (session_id . "c-1") (cwd . "/")
+      (tool_name . "Read") (tool_input . ((file_path . "/x"))) (tool_use_id . "u-1")
+      (prompt_id . "p-7"))
+     ((hook_event_name . "Stop") (session_id . "c-1") (cwd . "/")
+      (stop_hook_active . :false) (last_assistant_message . "done")
+      (prompt_id . "p-7")))
+    ("codex"
+     ((hook_event_name . "UserPromptSubmit") (session_id . "x-1")
+      (transcript_path . "/tmp/x-1.jsonl") (cwd . "/") (model . "gpt-5")
+      (prompt . "[a1] look here") (turn_id . "turn-3"))
+     ((hook_event_name . "PostToolUse") (session_id . "x-1") (cwd . "/")
+      (tool_name . "apply_patch") (tool_input . ((command . "x"))) (turn_id . "turn-3"))
+     ((hook_event_name . "Stop") (session_id . "x-1") (cwd . "/")
+      (last_assistant_message . "done") (turn_id . "turn-3"))))
+  "Hook payloads of one turn per harness, as the harness sends them.")
+
+(ert-deftest limen-hooks-output-gives-every-event-of-a-turn-its-prompt-id ()
+  (let* ((root (file-truename (make-temp-file "limen-hooks-prompt-id" t)))
+         (limen-trail-mode nil)
+         (limen-herdr-context-fields-functions nil)
+         (limen-hooks--pending (make-hash-table :test #'eq))
+         (limen-hooks--last (make-hash-table :test #'eq))
+         seen)
+    (unwind-protect
+        (let ((limen-hooks-event-functions
+               (list (lambda (_provider payload _session _request)
+                       (push payload seen)
+                       nil))))
+          (cl-flet ((deliver (provider payload)
+                      (setq seen nil)
+                      (limen-hooks-output
+                       `((version . 1) (method . "hook") (provider . ,provider)
+                         (payload_base64
+                          . ,(base64-encode-string
+                              (encode-coding-string (json-serialize payload) 'utf-8)
+                              t)))
+                       (limen-hooks-tests--request root))
+                      (car seen)))
+            (pcase-dolist (`(,provider . ,payloads) limen-hooks-tests--turn-fixtures)
+              (let ((ids (mapcar (lambda (payload)
+                                   (alist-get 'prompt_id (deliver provider payload)))
+                                 payloads)))
+                (ert-info ((format "provider=%s" provider))
+                  (should (stringp (car ids)))
+                  (should (equal (seq-uniq ids) (list (car ids)))))))
+            (should (equal (alist-get 'prompt_id
+                                      (deliver "claude" (cadr (assoc "claude" limen-hooks-tests--turn-fixtures))))
+                           "p-7"))
+            (should (equal (alist-get 'prompt_id
+                                      (deliver "codex" (cadr (assoc "codex" limen-hooks-tests--turn-fixtures))))
+                           "turn-3"))
+            (should (equal (alist-get 'prompt_id
+                                      (deliver "pi" '((hook_event_name . "Stop")
+                                                      (session_id . "pi-1")
+                                                      (prompt_id . "pi-p-1"))))
+                           "pi-p-1"))
+            (let ((payload (deliver "codex" '((hook_event_name . "UserPromptSubmit")
+                                              (session_id . "x-1") (cwd . "/")
+                                              (prompt . "hi")))))
+              (should (equal (alist-get 'session_id payload) "x-1"))
+              (should-not (assq 'prompt_id payload)))
+            (should-not (assq 'prompt_id
+                              (deliver "codex" '((hook_event_name . "Stop")
+                                                 (session_id . "x-1")
+                                                 (prompt_id . "not-codex's")))))
+            (should-not (assq 'prompt_id
+                              (deliver "claude" '((hook_event_name . "Stop")
+                                                  (session_id . "c-1")
+                                                  (prompt_id . ""))))))
+          (should (equal (limen-hooks--prompt-id
+                          "codex" '((turn_id . "turn-3") (prompt_id . "x")))
+                         "turn-3"))
+          (should-not (limen-hooks--prompt-id "claude" '((turn_id . "turn-3")))))
+      (delete-directory root t))))
+
 (ert-deftest limen-hooks-output-tells-a-status-line-its-payload-arrived ()
   (let* ((root (file-truename (make-temp-file "limen-hooks-status-line" t)))
          (limen-trail-mode nil)
