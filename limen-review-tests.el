@@ -257,6 +257,8 @@ KEYS may set :status, :session, :path and :agent."
               (lambda (send) (plist-get send :typed)))
              ((symbol-function 'scholia-db-send-delivered)
               (lambda (send) (plist-get send :delivered)))
+             ((symbol-function 'scholia-db-send-dropped)
+              (lambda (send) (plist-get send :dropped)))
              ((symbol-function 'scholia-db-send-session-id)
               (lambda (send) (plist-get send :session-id)))
              ((symbol-function 'scholia-db-send-id)

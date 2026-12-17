@@ -63,6 +63,7 @@
 (declare-function scholia-db-send-typing "ext:scholia-db" (send))
 (declare-function scholia-db-send-typed "ext:scholia-db" (send))
 (declare-function scholia-db-send-delivered "ext:scholia-db" (send))
+(declare-function scholia-db-send-dropped "ext:scholia-db" (send))
 (declare-function scholia-db-send-session-id "ext:scholia-db" (send))
 (declare-function scholia-db-send-id "ext:scholia-db" (send))
 (declare-function scholia-db-send-agent "ext:scholia-db" (send))
@@ -667,7 +668,7 @@ The turns follow in the order `scholia-thread-walk' visits them."
 A send review did not queue returns `legacy', and a dropped one
 `dropped'."
   (cond ((not (scholia-db-send-review-p send)) 'legacy)
-        ((plist-get send :dropped) 'dropped)
+        ((scholia-db-send-dropped send) 'dropped)
         ((scholia-db-send-delivered send) 'delivered)
         ((scholia-db-send-typed send) 'typed)
         ((scholia-db-send-typing send) 'typing)
