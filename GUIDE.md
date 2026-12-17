@@ -317,7 +317,8 @@ commands work on threads by id, a thread's root id or any turn's:
 `limen annotations list --open` keeps the threads whose last turn is not an agent's, and `--mine`
 those bound or sent to the calling agent. In Emacs, `M-x limen-annotation-add` roots a thread on
 the region's lines or the current line, reading the session and agent with `C-u`, and
-`M-x limen-annotation-reply` answers the turn at point. [Review threads](#review-threads) puts
+`M-x limen-annotation-reply` answers the turn at point; while `limen-review-mode` is on, the
+answer in a thread with an agent is queued for that agent. [Review threads](#review-threads) puts
 these together.
 
 While a session is visible, `limen context` gains an `annotations` section, and a context sent to
