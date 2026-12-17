@@ -86,6 +86,9 @@
 (declare-function scholia-thread-walk "ext:scholia-thread" (annotations function))
 (declare-function scholia-chain-at-point "ext:scholia-core" ())
 (declare-function scholia-reload-annotations "ext:scholia-core" (file &optional session))
+(declare-function scholia-chain-thread "ext:scholia-core" (chain))
+(declare-function scholia-buffer-chains "ext:scholia-overlay" ())
+(declare-function scholia-render-chain "ext:scholia-render" (chain))
 (declare-function scholia-db-add-agent-turn "ext:scholia-db" (session-file file turn))
 (declare-function scholia-db-annotation-set-agent "ext:scholia-db"
                   (annotation agent session-id &optional prompt-id))
@@ -268,6 +271,11 @@ thread.")
 (defvar limen-review--prompts (make-hash-table :test #'equal)
   "Open prompts from receiver session id to `limen-review-prompt's, newest first.")
 
+(defvar limen-review--carried (make-hash-table :test #'equal)
+  "Turns the running prompt of their receiver session carries, by send id.
+Each is the `limen-review-delivery' a `UserPromptSubmit' carried, kept
+until the `Stop' of that receiver session or its next prompt.")
+
 ;;; Agents and receivers
 
 (defconst limen-review--events '(("SessionStart") ("UserPromptSubmit") ("Stop"))
@@ -330,6 +338,14 @@ its terminal."
                 key)
          (limen-review--ready-p agent))))
 
+(defconst limen-review--working-status "working"
+  "The herdr agent status of an agent at work on a prompt.")
+
+(defun limen-review--agent-working-p (name)
+  "Return non-nil when the agent cache holds agent NAME working."
+  (when-let* ((agent (and name (limen-review-agent-named name))))
+    (equal (limen-review-agent-status agent) limen-review--working-status)))
+
 (defun limen-review--note-agent (key name entry)
   "Index agent NAME, which herdr ENTRY reports, in the pane KEY names."
   (when-let* ((previous (gethash key limen-review--panes))
@@ -372,18 +388,26 @@ terminal's `agent_session' seeds the receiver map where no hook event
 did.  A restarted terminal drops what its hook events recorded."
   (when-let* ((pane (limen-review--string (alist-get 'terminal_id entry)))
               (key (cons (limen-server-key server-key) pane)))
-    (if (or (member type limen-review--gone-events)
-            (not (alist-get 'agent entry)))
-        (limen-review--forget-pane key)
-      (when (equal type "restarted")
-        (remhash key limen-review--receivers))
-      (let* ((name (limen-review--string (alist-get 'name entry)))
-             (was-ready (and name (limen-review--ready-in-p name key))))
-        (when name
-          (limen-review--note-agent key name entry))
-        (limen-review--note-fallback key entry)
-        (when (and name (not was-ready))
-          (limen-review--turned-ready name))))))
+    (let* ((names (delete-dups
+                   (delq nil (list (gethash key limen-review--panes)
+                                   (limen-review--string (alist-get 'name entry))))))
+           (working (mapcar #'limen-review--agent-working-p names)))
+      (if (or (member type limen-review--gone-events)
+              (not (alist-get 'agent entry)))
+          (limen-review--forget-pane key)
+        (when (equal type "restarted")
+          (remhash key limen-review--receivers))
+        (let* ((name (limen-review--string (alist-get 'name entry)))
+               (was-ready (and name (limen-review--ready-in-p name key))))
+          (when name
+            (limen-review--note-agent key name entry))
+          (limen-review--note-fallback key entry)
+          (when (and name (not was-ready))
+            (limen-review--turned-ready name))))
+      (cl-mapc (lambda (name was-working)
+                 (unless (eq was-working (limen-review--agent-working-p name))
+                   (limen-review--redraw-carried name)))
+               names working))))
 
 (defun limen-review--known-servers ()
   "Return the key of herdr's own server and of every open session's server."
@@ -674,6 +698,11 @@ typed send `typed' only until a scan misses it; either is
       ('typed (if (gethash id limen-review--missed) 'unconfirmed 'typed))
       (state state))))
 
+(defun limen-review--working-p (send)
+  "Return non-nil when SEND's agent works on the prompt that carried it."
+  (and (gethash (scholia-db-send-id send) limen-review--carried)
+       (limen-review--agent-working-p (scholia-db-send-agent send))))
+
 (defun limen-review--agent-turn-p (turn)
   "Return non-nil when an agent wrote TURN."
   (eq (scholia-db-annotation-author-kind turn) 'agent))
@@ -682,18 +711,22 @@ typed send `typed' only until a scan misses it; either is
   "Return TURN's status towards RECEIVER, one of `limen-review-turn-statuses'.
 RECEIVER is a receiver session id, or nil for every receiver, and LATER
 the turns following TURN in its thread; an agent turn among them makes
-TURN `answered'.  Nil comes back for an agent's turn and for a turn with
-no send to RECEIVER; a legacy send reads as delivered, and of several
-sends the furthest along counts."
+TURN `answered'.  A delivered turn the running prompt of its receiver
+session carries is `working' while the agent cache holds its agent
+working.  Nil comes back for an agent's turn and for a turn with no send
+to RECEIVER; a legacy send reads as delivered, and of several sends the
+furthest along counts."
   (unless (limen-review--agent-turn-p turn)
-    (when-let* ((statuses (mapcar #'limen-review--send-status
-                                  (seq-filter (lambda (send)
-                                                (limen-review--send-to-p send receiver))
-                                              (scholia-db-annotation-sends turn)))))
-      (if (seq-some #'limen-review--agent-turn-p later)
-          'answered
-        (seq-find (lambda (status) (memq status statuses))
-                  (reverse limen-review-turn-statuses))))))
+    (when-let* ((sends (seq-filter (lambda (send)
+                                     (limen-review--send-to-p send receiver))
+                                   (scholia-db-annotation-sends turn)))
+                (statuses (mapcar #'limen-review--send-status sends)))
+      (cond ((seq-some #'limen-review--agent-turn-p later) 'answered)
+            ((and (memq 'delivered statuses)
+                  (seq-some #'limen-review--working-p sends))
+             'working)
+            (t (seq-find (lambda (status) (memq status statuses))
+                         (reverse limen-review-turn-statuses)))))))
 
 (defun limen-review--locate (session id)
   "Return the file, thread and turn of turn ID in scholia SESSION's store.
@@ -1012,6 +1045,7 @@ the request was sent."
             (limen-review--index-add delivery))
           (puthash name 'typing limen-review--busy)
           (puthash send-id t limen-review--typing)
+          (limen-review--redraw-threads (list (limen-review--queued-thread queued)))
           (let ((herdr-socket-path (limen-review-agent-server agent)))
             (herdr-request-async
              "terminal.send"
@@ -1028,6 +1062,7 @@ the request was sent."
                           (limen-review-queued-turn queued)
                           (limen-review-queued-send-id queued)
                           :typed (limen-review--timestamp))
+  (limen-review--redraw-threads (list (limen-review--queued-thread queued)))
   (limen-review--settle (limen-review-queued-agent queued) t))
 
 (defun limen-review--type-failed (queued condition)
@@ -1038,6 +1073,7 @@ it; it is never typed again on its own (AD-3)."
   (message "Typing review turn %s to %s failed: %s"
            (limen-review-queued-turn queued) (limen-review-queued-agent queued)
            (error-message-string condition))
+  (limen-review--redraw-threads (list (limen-review--queued-thread queued)))
   (limen-review--settle (limen-review-queued-agent queued) nil))
 
 (defun limen-review--walk-sends (session function)
@@ -1284,13 +1320,19 @@ that wrote them; only its user prompt records count (AD-19, AD-24)."
 
 (defun limen-review--note-scanned (deliveries found)
   "Record which of DELIVERIES a finished scan FOUND and mark those delivered.
-The rest the scan missed, which makes their turns unconfirmed."
-  (dolist (delivery deliveries)
-    (let ((id (limen-review-delivery-send-id delivery)))
-      (if (memq delivery found)
-          (remhash id limen-review--missed)
-        (puthash id t limen-review--missed))))
-  (limen-review--mark-delivered found))
+The rest the scan missed, which makes their turns unconfirmed.  The
+threads of the turns delivered and of those missed for the first time
+are drawn again (FR-19)."
+  (let (missed)
+    (dolist (delivery deliveries)
+      (let ((id (limen-review-delivery-send-id delivery)))
+        (cond ((memq delivery found) (remhash id limen-review--missed))
+              ((not (gethash id limen-review--missed))
+               (puthash id t limen-review--missed)
+               (push delivery missed)))))
+    (limen-review--mark-delivered found)
+    (when-let* ((changed (append found (nreverse missed))))
+      (limen-review--redraw-threads (limen-review--delivery-threads changed)))))
 
 (defun limen-review--scan-finished (scan receiver deliveries process notify)
   "Mark what the ended scan PROCESS found of DELIVERIES delivered.
@@ -1419,6 +1461,44 @@ This is the rescan a draw asks for, so it costs a stat at most (AD-21)."
              limen-review--deliveries)
     found))
 
+(defun limen-review--carried-by (session-id)
+  "Return the deliveries the running prompt of receiver SESSION-ID carries."
+  (seq-filter (lambda (delivery)
+                (equal (limen-review-delivery-session-id delivery) session-id))
+              (hash-table-values limen-review--carried)))
+
+(defun limen-review--carry (receiver text)
+  "Record the turns RECEIVER's new prompt TEXT carries, in place of the last.
+They are the turns RECEIVER awaits whose header TEXT holds."
+  (let ((id (limen-review-receiver-session-id receiver)))
+    (dolist (delivery (limen-review--carried-by id))
+      (remhash (limen-review-delivery-send-id delivery) limen-review--carried))
+    (when (stringp text)
+      (dolist (delivery (gethash id limen-review--deliveries))
+        (when (string-search (limen-review-delivery-header delivery) text)
+          (puthash (limen-review-delivery-send-id delivery) delivery
+                   limen-review--carried))))))
+
+(defun limen-review--drop-carried (receiver)
+  "Forget the turns RECEIVER's ended prompt carried.
+Their threads are drawn again where the agent cache still holds their
+agent working, since they no longer read `working'."
+  (let ((ended (limen-review--carried-by (limen-review-receiver-session-id receiver))))
+    (dolist (delivery ended)
+      (remhash (limen-review-delivery-send-id delivery) limen-review--carried))
+    (when-let* ((working (seq-filter (lambda (delivery)
+                                       (limen-review--agent-working-p
+                                        (limen-review-delivery-agent delivery)))
+                                     ended)))
+      (limen-review--redraw-threads (limen-review--delivery-threads working)))))
+
+(defun limen-review--redraw-carried (name)
+  "Draw again the threads of the turns agent NAME's running prompts carry."
+  (when-let* ((carried (seq-filter (lambda (delivery)
+                                     (equal (limen-review-delivery-agent delivery) name))
+                                   (hash-table-values limen-review--carried))))
+    (limen-review--redraw-threads (limen-review--delivery-threads carried))))
+
 (defun limen-review--open-prompt (name receiver prompt-id text)
   "Open the prompt PROMPT-ID of RECEIVER when TEXT carries one turn of NAME.
 NAME is the herdr agent behind the prompt's pane; the turn is one typed
@@ -1478,7 +1558,8 @@ and the thread reloads where it is visited (FR-10, FR-19)."
                      name id prompt-id)
                     (limen-review-delivered-send name receiver))))
         (scholia-db-add-agent-turn (scholia-session-file session) file turn)
-        (limen-review--redraw session file)))))
+        (limen-review--redraw-threads
+         (list (list session file (limen-review-prompt-root prompt))))))))
 
 (defconst limen-review--rebuild-sources '("compact" "clear" "resume")
   "The `SessionStart' sources after which an agent no longer holds its threads.")
@@ -1514,12 +1595,13 @@ agent's (AD-15, AD-20)."
 `SessionStart', `UserPromptSubmit' and `Stop' record the session they
 name as the latest receiver of their pane.  A `SessionStart' lets the
 pane's agent type a turn that waited for a receiver.  A
-`UserPromptSubmit' of a receiver awaiting deliveries opens the prompt
-when it carries one of them, and a `Stop' adds the answer to the thread
-its prompt opened; both scan the transcript of a receiver awaiting
-deliveries.  Other events return at once (TR-2).  Only a `SessionStart'
-after compaction, clear or resume answers, with the reference lines of
-the pane's agent's open threads (FR-11, AD-6)."
+`UserPromptSubmit' of a receiver awaiting deliveries carries the ones
+its prompt holds and opens the prompt when it holds one of them, and a
+`Stop' ends what the prompt carried and adds the answer to the thread
+it opened; both scan the transcript of a receiver awaiting deliveries.
+Other events return at once (TR-2).  Only a `SessionStart' after
+compaction, clear or resume answers, with the reference lines of the
+pane's agent's open threads (FR-11, AD-6)."
   (pcase (alist-get 'hook_event_name payload)
     ((and event (or "SessionStart" "UserPromptSubmit" "Stop"))
      (when-let* ((pane (limen-review--string (alist-get 'pane payload)))
@@ -1536,12 +1618,14 @@ the pane's agent's open threads (FR-11, AD-6)."
            ("UserPromptSubmit"
             (let ((awaiting (limen-review--deliveries-of
                              (limen-review-receiver-session-id receiver))))
+              (limen-review--carry receiver (alist-get 'prompt payload))
               (limen-review--open-prompt name receiver (alist-get 'prompt_id payload)
                                          (alist-get 'prompt payload))
               (when awaiting
                 (limen-review-scan receiver))
               nil))
            ("Stop"
+            (limen-review--drop-carried receiver)
             (limen-review--ingest receiver (alist-get 'prompt_id payload)
                                   (alist-get 'last_assistant_message payload))
             (when (limen-review--deliveries-of
@@ -1615,10 +1699,50 @@ store then holds it (FR-17, AD-12)."
             (limen-review-accept session file id text)))
       (scholia-view-show-thread file id))))
 
-(defun limen-review--redraw (session file)
-  "Reload SESSION's threads on FILE in every buffer visiting FILE (FR-19)."
+(defun limen-review--queued-thread (queued)
+  "Return the thread QUEUED belongs to, as a list (SESSION FILE ROOT)."
+  (list (limen-review-queued-session queued) (limen-review-queued-file queued)
+        (limen-review-queued-root queued)))
+
+(defun limen-review--delivery-threads (deliveries)
+  "Return the threads DELIVERIES belong to, each a list (SESSION FILE ROOT)."
+  (delete-dups (mapcar (lambda (delivery)
+                         (list (limen-review-delivery-session delivery)
+                               (limen-review-delivery-file delivery)
+                               (limen-review-delivery-root delivery)))
+                       deliveries)))
+
+(defun limen-review--draw-roots (file roots)
+  "Draw the threads whose root ids ROOTS lists again where FILE is visited."
+  (let ((file (expand-file-name file)))
+    (dolist (buffer (buffer-list))
+      (with-current-buffer buffer
+        (when (and (bound-and-true-p scholia-mode)
+                   buffer-file-name
+                   (equal (expand-file-name buffer-file-name) file))
+          (dolist (chain (scholia-buffer-chains))
+            (when (member (scholia-db-annotation-id
+                           (plist-get (scholia-chain-thread chain) :root))
+                          roots)
+              (scholia-render-chain chain))))))))
+
+(defun limen-review--redraw-threads (threads)
+  "Draw THREADS again in every buffer visiting their files (FR-19).
+THREADS are lists (SESSION FILE ROOT), ROOT a thread root's id.  Each
+file reloads what SESSION stores for it, which draws the threads whose
+turns changed, and the threads named are drawn again for the status of
+their roots and of the agent."
   (when (fboundp 'scholia-reload-annotations)
-    (scholia-reload-annotations file session)))
+    (with-demoted-errors "Cannot redraw review threads: %S"
+      (pcase-dolist (`(,session ,file) (delete-dups
+                                        (mapcar (lambda (thread) (seq-take thread 2))
+                                                threads)))
+        (when file
+          (scholia-reload-annotations file session)))
+      (pcase-dolist (`(,file . ,roots)
+                     (seq-group-by #'car (mapcar #'cdr threads)))
+        (when file
+          (limen-review--draw-roots file (mapcar #'cadr roots)))))))
 
 ;;; Activation
 
@@ -1662,7 +1786,7 @@ store then holds it (FR-17, AD-12)."
                        limen-review--queue limen-review--busy
                        limen-review--deliveries limen-review--scans
                        limen-review--typing limen-review--missed
-                       limen-review--prompts))
+                       limen-review--prompts limen-review--carried))
     (clrhash table))
   (setq limen-review--indexed nil))
 

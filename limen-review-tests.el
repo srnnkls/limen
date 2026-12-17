@@ -49,6 +49,7 @@ KEYS may set :status, :session, :path and :agent."
          (limen-review--typing (make-hash-table :test #'equal))
          (limen-review--missed (make-hash-table :test #'equal))
          (limen-review--prompts (make-hash-table :test #'equal))
+         (limen-review--carried (make-hash-table :test #'equal))
          (limen-review--indexed t)
          (limen--sessions (make-hash-table :test #'eq)))
      (cl-letf (((symbol-function 'herdr-agent-get)
@@ -922,6 +923,124 @@ READER stands in for `limen-message-read-thread'."
               (limen-review-mode -1)
               (should-not scholia-thread-popup-function))
           (limen-review-mode -1))))))
+
+;;; Working and redraw
+
+(defun limen-review-tests--thread-delivery (turn text &optional root)
+  "Return a delivery of TURN carrying TEXT to s1, of thread ROOT on /src/a.el."
+  (limen-review--make-delivery :session "review" :file "/src/a.el" :root (or root "r")
+                               :turn turn :text text :send-id (concat "send-" turn)
+                               :session-id "s1" :agent "reviewer"))
+
+(defun limen-review-tests--status (status &optional terminal name)
+  "Report herdr agent NAME, reviewer by default, in TERMINAL with STATUS."
+  (limen-review--on-herdr-event limen-review-tests--socket "status"
+                                (limen-review-tests--entry (or terminal "t7")
+                                                           (or name "reviewer")
+                                                           :status status)))
+
+(defmacro limen-review-tests--redrawing (redrawn &rest body)
+  "Run BODY recording the thread lists redrawn into REDRAWN, newest first.
+Scans and typing do nothing."
+  (declare (indent 1) (debug (symbolp body)))
+  `(limen-review-tests--with-state
+     (cl-letf (((symbol-function 'limen-review--redraw-threads)
+                (lambda (threads) (push threads ,redrawn)))
+               ((symbol-function 'limen-review-scan) #'ignore)
+               ((symbol-function 'herdr-request-async) #'ignore))
+       ,@body)))
+
+(ert-deftest limen-review-turn-status-is-working-while-its-prompt-runs ()
+  "A delivered turn the running prompt carries is working while its agent is."
+  (let (redrawn)
+    (limen-review-tests--redrawing redrawn
+      (limen-review-tests--with-plists
+        (cl-letf (((symbol-function 'scholia-db-send-agent)
+                   (lambda (send) (plist-get send :agent))))
+          (let ((turn `(:id "a1" :sends (,(append (limen-review-tests--send 'delivered "s1")
+                                                  '(:agent "reviewer")))))
+                (other `(:id "b2" :sends (,(plist-put
+                                            (append (limen-review-tests--send 'delivered "s1")
+                                                    (list :agent "reviewer"))
+                                            :send-id "send-b2")))))
+            (limen-review-tests--status "working")
+            (limen-review-tests--event "SessionStart" "s1")
+            (limen-review-tests--index
+             (limen-review--make-delivery :session "review" :file "/src/a.el" :root "r"
+                                          :turn "a1" :text "Why alpha?"
+                                          :send-id "send-delivered" :session-id "s1"
+                                          :agent "reviewer"))
+            (should (eq (limen-review-turn-status turn nil) 'delivered))
+            (limen-review-tests--event "UserPromptSubmit" "s1"
+                                       '(prompt . "[thread r] @a.el:1\n[a1] Why alpha?")
+                                       '(prompt_id . "p1"))
+            (should (eq (limen-review-turn-status turn nil) 'working))
+            (should (eq (limen-review-turn-status turn "s1") 'working))
+            (should (eq (limen-review-turn-status other nil) 'delivered))
+            (should (eq (limen-review-turn-status turn nil '((:id "x" :author-kind agent)))
+                        'answered))
+            (limen-review-tests--status "idle")
+            (should (eq (limen-review-turn-status turn nil) 'delivered))))))))
+
+(ert-deftest limen-review-a-prompt-carries-its-turns-until-its-stop ()
+  (let (redrawn)
+    (limen-review-tests--redrawing redrawn
+      (limen-review-tests--status "working")
+      (limen-review-tests--event "SessionStart" "s1")
+      (limen-review-tests--index (limen-review-tests--thread-delivery "a1" "Why alpha?")
+                                 (limen-review-tests--thread-delivery "b2" "And beta?" "q"))
+      (limen-review-tests--event "UserPromptSubmit" "s1"
+                                 '(prompt . "[thread r] @a.el:1\n[a1] Why alpha?")
+                                 '(prompt_id . "p1"))
+      (should (equal (hash-table-keys limen-review--carried) '("send-a1")))
+      (should-not redrawn)
+      (limen-review-tests--event "Stop" "s1" '(prompt_id . "p1"))
+      (should (zerop (hash-table-count limen-review--carried)))
+      (should (equal redrawn '((("review" "/src/a.el" "r"))))))))
+
+(ert-deftest limen-review-agent-status-changes-redraw-only-its-carried-threads ()
+  "FR-19: a status change redraws the threads it changes the status of, once."
+  (let (redrawn)
+    (limen-review-tests--redrawing redrawn
+      (limen-review-tests--status "idle")
+      (limen-review-tests--status "idle" "t8" "other")
+      (limen-review-tests--event "SessionStart" "s1")
+      (limen-review-tests--index (limen-review-tests--thread-delivery "a1" "Why alpha?"))
+      (limen-review-tests--event "UserPromptSubmit" "s1"
+                                 '(prompt . "[a1] Why alpha?") '(prompt_id . "p1"))
+      (should-not redrawn)
+      (limen-review-tests--status "working")
+      (should (equal redrawn '((("review" "/src/a.el" "r")))))
+      (limen-review-tests--status "working")
+      (limen-review-tests--status "working" "t8" "other")
+      (should (= (length redrawn) 1))
+      (limen-review-tests--status "idle")
+      (should (= (length redrawn) 2))
+      (limen-review-tests--status "working")
+      (limen-review--on-herdr-event limen-review-tests--socket "finished"
+                                    (limen-review-tests--entry "t7" "reviewer"))
+      (should (= (length redrawn) 4))
+      (limen-review-tests--status "working")
+      (limen-review-tests--event "Stop" "s1" '(prompt_id . "p1"))
+      (setq redrawn nil)
+      (limen-review-tests--status "idle")
+      (limen-review-tests--status "working")
+      (should-not redrawn))))
+
+(ert-deftest limen-review-scan-redraws-turns-it-delivered-or-newly-missed ()
+  "The gap after delivery: marking a turn delivered draws it where it is visited."
+  (let (redrawn marked)
+    (limen-review-tests--redrawing redrawn
+      (limen-review-tests--marking marked
+        (let ((found (limen-review-tests--thread-delivery "a1" "Why alpha?"))
+              (missed (limen-review-tests--thread-delivery "b2" "And beta?" "q")))
+          (limen-review-tests--index found missed)
+          (limen-review--note-scanned (list found missed) (list found))
+          (should (equal (mapcar #'cadr marked) '("a1")))
+          (should (equal redrawn '((("review" "/src/a.el" "r")
+                                    ("review" "/src/a.el" "q")))))
+          (limen-review--note-scanned (list missed) nil)
+          (should (= (length redrawn) 1)))))))
 
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

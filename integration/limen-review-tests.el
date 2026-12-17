@@ -226,6 +226,7 @@ Every synchronous herdr call fails (TR-6)."
          (limen-review--typing (make-hash-table :test #'equal))
          (limen-review--missed (make-hash-table :test #'equal))
          (limen-review--prompts (make-hash-table :test #'equal))
+         (limen-review--carried (make-hash-table :test #'equal))
          (limen-review--indexed nil)
          (limen-review-tests--typed nil))
      (cl-letf (((symbol-function 'herdr-request)
@@ -739,6 +740,7 @@ and RELOADS, the (FILE SESSION) of each reload, newest first."
   "FR-10, FR-19, AD-4: once per prompt, and never from an empty answer."
   (limen-review-tests--reviewing
     (limen-review-tests--prompt "s1" "p1" text)
+    (setq reloads nil)
     (limen-review-tests--answer "s1" "p1" "Both are fine.")
     (let ((answers (limen-review-tests--agent-turns session-file file)))
       (should (= (length answers) 1))
@@ -899,6 +901,63 @@ the thread's pane hidden; closing it queues the turn and redraws the thread."
             (should (string-match-p "And beta?" (scholia-render-note chain)))
             (should-not (gethash (limen-message--thread-key root-id)
                                  limen-message--drafts))))))))
+
+(ert-deftest limen-review-visiting-buffers-draw-each-status-as-it-changes ()
+  "FR-13, FR-19: the glimpse follows the reply through typing, typed,
+delivered and working without a revert, and back once the agent idles."
+  (scholia-test-with-session-directory
+    (scholia-test-with-temp-file-buffer buffer "alpha beta\ngamma delta\n"
+      (setq-local scholia-session "review")
+      (setq-local scholia-project-root-function (lambda () nil))
+      (limen-review-tests--typing
+        (let ((scholia-annotation-authors nil)
+              (scholia-record-authors nil)
+              (scholia-thread-status-function #'limen-review-thread-status)
+              (scholia-thread-popup-function nil)
+              (file (buffer-file-name))
+              (session-file (scholia-session-file "review")))
+          (switch-to-buffer buffer)
+          (scholia-mode 1)
+          (goto-char 1)
+          (scholia-annotate "Why alpha?")
+          (scholia-save-annotations)
+          (let* ((chain (car (scholia-buffer-chains)))
+                 (root-id (scholia-db-annotation-id
+                           (plist-get (scholia-chain-thread chain) :root)))
+                 (glyph (lambda (status)
+                          (concat (alist-get status scholia-thread-status-glyphs)
+                                  " And beta?")))
+                 (drawn (lambda () (scholia-render-note chain))))
+            (limen-review-tests--bound session-file)
+            (limen-review-tests--agent "idle")
+            (limen-review-tests--session-start "s1")
+            (let* ((id (scholia-db-annotation-id
+                        (limen-review-accept "review" file root-id "And beta?")))
+                   (transcript (limen-review-tests--transcript
+                                (limen-review-tests--text (car limen-review-tests--typed))
+                                "unrelated")))
+              (unwind-protect
+                  (progn
+                    (should (string-search (funcall glyph 'typing) (funcall drawn)))
+                    (funcall (nth 3 (car limen-review-tests--typed)) nil)
+                    (should (string-search (funcall glyph 'typed) (funcall drawn)))
+                    (should-not (string-search (funcall glyph 'delivered) (funcall drawn)))
+                    (limen-review--on-event
+                     "claude"
+                     `((hook_event_name . "UserPromptSubmit") (session_id . "s1")
+                       (transcript_path . ,transcript) (prompt_id . "p1")
+                       (prompt . ,(limen-review-tests--text (car limen-review-tests--typed)))
+                       (server . ,limen-review-tests--socket) (pane . "t7"))
+                     nil nil)
+                    (limen-review-tests--await-scans)
+                    (should (equal (limen-review-tests--state session-file file id)
+                                   '(delivered)))
+                    (should (string-search (funcall glyph 'delivered) (funcall drawn)))
+                    (limen-review-tests--agent "working")
+                    (should (string-search (funcall glyph 'working) (funcall drawn)))
+                    (limen-review-tests--agent "idle")
+                    (should (string-search (funcall glyph 'delivered) (funcall drawn))))
+                (delete-file transcript)))))))))
 
 (require 'memex-view nil t)
 
