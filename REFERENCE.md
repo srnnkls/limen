@@ -619,7 +619,7 @@ limen annotations export --session NAME [--path PATH] [--format rustc|diff|integ
 | Subcommand | Operation | Does |
 | --- | --- | --- |
 | `sessions` | `annotation.sessions` | sessions with their project-confined file counts |
-| `list` | `annotation.list` | annotations of the visible sessions or `--session`; each record names its `thread` and `status`. `--open` keeps threads whose last turn is not an agent's, `--mine` threads bound or sent to the calling agent; either keeps every turn of a thread it selects |
+| `list` | `annotation.list` | annotations of `--session`, else of the visible sessions, or of every session with `--mine`; each record names its `thread` and `status`. `--open` keeps threads whose last turn is not an agent's, `--mine` threads bound or sent to the calling agent; either keeps every turn of a thread it selects |
 | `show` | `annotation.show` | the thread of a thread or turn id: `thread`, `reference`, `anchor`, `turns` (`id`, `author`, `author_kind`, `status`, `text`, `marked`) and `text`, the reference form with the named turn marked `▶`; `--since` keeps the turns after the one it names |
 | `reply` | `annotation.reply` | answer a thread or turn id: `id`, `thread`. From an agent, the turn is the agent's and recorded delivered to its session; from the user, while `limen-review-mode` is on, it answers the thread's last turn and is queued for the thread's agent |
 | `add` | `annotation.add` | root a thread on whole lines of a project file: `id`, `session`, `file`, `line`. The session defaults to the one bound to the calling agent, else the project's; `--agent` names the agent the thread talks to. Text after `--` may start with `-` |

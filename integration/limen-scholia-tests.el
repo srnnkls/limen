@@ -322,6 +322,36 @@ With AGENT, the turn is that agent's, written from receiver session s1."
                                 (limen-scholia-tests--context root))
                     :type 'limen-invalid-arguments))))
 
+(ert-deftest limen-scholia-list-mine-without-a-session-walks-every-session ()
+  (limen-scholia-tests--with-project root
+    (let* ((outside (file-truename (make-temp-file "limen-scholia-outside" t)))
+           (file (limen-scholia-tests--write
+                  (expand-file-name "code.el" root) "alpha\nbeta\n"))
+           (away (limen-scholia-tests--write
+                  (expand-file-name "away.el" outside) "gamma\n"))
+           (session-file (scholia-session-file "review"))
+           (context (limen-scholia-tests--agent-context root))
+           (sends (list (scholia-db-make-send :queued "2026-12-17T12:00:00+0100"
+                                              :session-id "s1")))
+           (bound (scholia-db-add-root session-file file 1 1 "Bound"))
+           (sent (scholia-db-add-root (scholia-session-file "loose") file 2 2 "Sent"
+                                      :sends sends))
+           (far (scholia-db-add-root (scholia-session-file "loose") away 1 1 "Far"
+                                     :sends sends)))
+      (unwind-protect
+          (progn
+            (scholia-db-set-session-value session-file scholia-db-review-agent-key
+                                          "reviewer")
+            (limen-scholia-tests--as-reviewer
+              (let* ((scholia-visible-sessions '("review"))
+                     (threads (mapcar (lambda (r) (alist-get 'thread r))
+                                      (limen-call "annotation.list" '((mine . t))
+                                                  context))))
+                (should (member (scholia-db-annotation-id bound) threads))
+                (should (member (scholia-db-annotation-id sent) threads))
+                (should-not (member (scholia-db-annotation-id far) threads)))))
+        (delete-directory outside t)))))
+
 (defmacro limen-scholia-tests--spying (calls &rest body)
   "Run BODY collecting the reloads and reply notes it makes into CALLS."
   (declare (indent 1) (debug (symbolp body)))

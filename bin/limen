@@ -179,7 +179,7 @@ List scholia annotations, confined to the project.
 Usage: limen annotations list [OPTIONS]
 
 Options:
-      --session <NAME>  Session name; omit for the visible sessions
+      --session <NAME>  Session name; omit for the visible sessions, or all with --mine
       --path <PATH>     Project-relative or absolute file path
       --limit <N>       Return at most N annotations
       --open            Only threads whose last turn is not an agent's
