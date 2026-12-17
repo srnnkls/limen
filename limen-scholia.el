@@ -29,8 +29,7 @@
 (declare-function scholia-session-file "ext:scholia-core" (&optional name))
 (declare-function scholia-session-default-name "ext:scholia-core" ())
 (declare-function scholia-effective-sessions "ext:scholia-core" ())
-(declare-function scholia-stored-assignments "ext:scholia-vars" ())
-(declare-function scholia--directory-name "ext:scholia-vars" (directory))
+(declare-function scholia-project-session "ext:scholia-core" (root))
 (declare-function scholia-db-files "ext:scholia-db" (session-file))
 (declare-function scholia-db-record "ext:scholia-db" (session-file file))
 (declare-function scholia-db-record-file "ext:scholia-db" (record))
@@ -81,7 +80,6 @@
                   (text &optional place conversation))
 (declare-function herdr-message--conversation-p "ext:herdr-agent" (target))
 (defvar scholia-visible-sessions)
-(defvar scholia-project-sessions)
 (defvar scholia-mode)
 (defvar scholia-export-directory)
 (defvar scholia-thread-status-function)
@@ -116,12 +114,7 @@
 
 (defun limen-scholia--project-session (root)
   "Return the session the project at ROOT is assigned to, or nil."
-  (and root
-       (cdr (seq-find (lambda (entry)
-                        (equal (scholia--directory-name (car entry))
-                               (scholia--directory-name root)))
-                      (append scholia-project-sessions
-                              (scholia-stored-assignments))))))
+  (and root (scholia-project-session root)))
 
 (defun limen-scholia--target-p (name root)
   "Return non-nil when NAME is the global or ROOT project write target."
