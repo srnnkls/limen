@@ -18,6 +18,50 @@ function sessionFields(context) {
   return {
     session_id: manager?.getSessionId?.(),
     cwd: manager?.getCwd?.() ?? context?.cwd,
+    transcript_path: manager?.getSessionFile?.(),
+  };
+}
+
+function textOf(message) {
+  return message.content
+    .filter((part) => part?.type === "text")
+    .map((part) => part.text)
+    .join("")
+    .trim();
+}
+
+function lastAssistantText(messages) {
+  const answer = [...(messages ?? [])]
+    .reverse()
+    .find(
+      (message) =>
+        message?.role === "assistant" &&
+        Array.isArray(message.content) &&
+        (message.stopReason === "stop" || textOf(message) !== ""),
+    );
+  const text = answer ? textOf(answer) : "";
+  return text === "" ? undefined : text;
+}
+
+function createTurn() {
+  let promptId;
+  let answer;
+  const fields = () => (promptId === undefined ? {} : { prompt_id: promptId });
+  return {
+    fields,
+    start() {
+      promptId = crypto.randomUUID();
+      answer = undefined;
+    },
+    end(messages) {
+      answer = lastAssistantText(messages) ?? answer;
+    },
+    settle() {
+      const settled = { ...fields(), last_assistant_message: answer };
+      promptId = undefined;
+      answer = undefined;
+      return settled;
+    },
   };
 }
 
@@ -133,8 +177,10 @@ export function createHookCaller(options = {}) {
 }
 
 export function createLimenHooks(options = {}) {
-  const callHook = createHookCaller(options);
+  const callTurnHook = createHookCaller(options);
   const status = createStatusReporter(options);
+  const turn = createTurn();
+  const callHook = (event, fields) => callTurnHook(event, { ...turn.fields(), ...fields });
 
   return async function limenHooks(pi) {
     if (pi[LOADED]) return;
@@ -152,6 +198,7 @@ export function createLimenHooks(options = {}) {
 
     pi.on("before_agent_start", async (event, context) => {
       status.settle("working");
+      turn.start();
       const answer = await callHook("UserPromptSubmit", {
         prompt: event?.prompt,
         ...sessionFields(context),
@@ -180,12 +227,15 @@ export function createLimenHooks(options = {}) {
       });
     });
 
+    pi.on("agent_end", (event) => turn.end(event?.messages));
+
     pi.on("agent_settled", (_event, context) => {
       status.settle("done");
       callHook("Stop", {
         stop_hook_active: false,
         ...sessionFields(context),
         ...usageFields(context),
+        ...turn.settle(),
       });
     });
 

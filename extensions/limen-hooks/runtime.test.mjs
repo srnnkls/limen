@@ -65,12 +65,20 @@ function fakePi() {
   };
 }
 
-function fakeContext() {
+function fakeContext(sessionFile) {
   return {
     model: { id: "gpt-5.6-luna" },
-    sessionManager: { getSessionId: () => "session-7", getCwd: () => "/project" },
+    sessionManager: {
+      getSessionId: () => "session-7",
+      getCwd: () => "/project",
+      getSessionFile: () => sessionFile,
+    },
     getContextUsage: () => ({ tokens: 48135, contextWindow: 258400, percent: 19 }),
   };
+}
+
+function assistant(stopReason, ...content) {
+  return { role: "assistant", stopReason, content };
 }
 
 test("Hooks translate every Pi event onto the canonical shape", async () => {
@@ -181,6 +189,78 @@ test("Hooks register once when the module is loaded twice", async () => {
   await pi.handlers.get("agent_settled")({ type: "agent_settled" }, fakeContext());
   await waitFor(() => hooks.calls.length > 0);
   assert.equal(hooks.calls.length, 1);
+});
+
+test("Hooks carry one prompt id through a turn, with its transcript and answer", async () => {
+  const pi = fakePi();
+  const hooks = fakeSpawn();
+  const context = fakeContext("/sessions/session-7.jsonl");
+  const fire = (event, fields = {}) => pi.handlers.get(event)({ type: event, ...fields }, context);
+
+  await createLimenHooks({ env: { LIMEN_PROVIDER: "pi" }, spawn: hooks.spawn })(pi);
+  await fire("session_start", { reason: "startup" });
+  await fire("before_agent_start", { prompt: "[a1] fix the column" });
+  await fire("tool_call", { toolName: "edit", toolCallId: "call-1", input: {} });
+  await fire("tool_result", { toolName: "edit", toolCallId: "call-1", input: {} });
+  await fire("agent_end", {
+    messages: [
+      { role: "user", content: "[a1] fix the column" },
+      assistant("toolUse", { type: "toolCall", id: "call-1" }),
+      { role: "toolResult", content: [{ type: "text", text: "ok" }] },
+      assistant(
+        "stop",
+        { type: "thinking", thinking: "done?" },
+        { type: "text", text: "Fixed " },
+        { type: "text", text: "the column.\n" },
+      ),
+      assistant("error", { type: "toolCall", id: "call-2" }),
+    ],
+  });
+  await fire("agent_settled", { aborted: false });
+  await fire("before_agent_start", { prompt: "again" });
+  await fire("agent_settled", { aborted: true });
+  await fire("session_shutdown", { reason: "quit" });
+  await waitFor(() => hooks.calls.length === 8 && hooks.calls.every(({ payload }) => payload));
+
+  const [start, prompt, pre, post, stop, second, secondStop, end] = hooks.calls.map(
+    ({ payload }) => payload,
+  );
+  assert.equal(typeof prompt.prompt_id, "string");
+  assert.notEqual(prompt.prompt_id, "");
+  for (const payload of [pre, post, stop]) assert.equal(payload.prompt_id, prompt.prompt_id);
+  assert.equal(stop.last_assistant_message, "Fixed the column.");
+
+  assert.equal(typeof second.prompt_id, "string");
+  assert.notEqual(second.prompt_id, prompt.prompt_id);
+  assert.equal(secondStop.prompt_id, second.prompt_id);
+  assert.equal("last_assistant_message" in secondStop, false);
+
+  assert.equal("prompt_id" in start, false);
+  assert.equal("prompt_id" in end, false);
+  for (const { payload } of hooks.calls) {
+    assert.equal(payload.transcript_path, "/sessions/session-7.jsonl");
+  }
+});
+
+test("Hooks leave out what the harness does not expose", async () => {
+  const pi = fakePi();
+  const hooks = fakeSpawn();
+  const context = fakeContext(undefined);
+  delete context.sessionManager.getSessionFile;
+
+  await createLimenHooks({ env: { LIMEN_PROVIDER: "omp" }, spawn: hooks.spawn })(pi);
+  await pi.handlers.get("before_agent_start")({ type: "before_agent_start", prompt: "go" }, context);
+  await pi.handlers.get("agent_end")(
+    { type: "agent_end", messages: [assistant("aborted", { type: "text", text: "  " })] },
+    context,
+  );
+  await pi.handlers.get("agent_settled")({ type: "agent_settled" }, context);
+  await waitFor(() => hooks.calls.length === 2 && hooks.calls.every(({ payload }) => payload));
+
+  const [prompt, stop] = hooks.calls.map(({ payload }) => payload);
+  assert.equal(stop.prompt_id, prompt.prompt_id);
+  for (const payload of [prompt, stop]) assert.equal("transcript_path" in payload, false);
+  assert.equal("last_assistant_message" in stop, false);
 });
 
 function fakeTerminal() {

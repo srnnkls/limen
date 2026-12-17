@@ -17,8 +17,8 @@ hands the payload to every subscribed feature.
 | `hook_event_name` | which of the events below this is |
 | `session_id` | the harness's own id for the conversation |
 | `cwd` | the working directory the agent runs in |
-| `transcript_path` | the conversation file, when the harness writes one |
-| `prompt_id` | the prompt the event's turn answers, the same on every event of that turn: Claude Code's `prompt_id`, Codex's `turn_id`; absent when the harness sends none |
+| `transcript_path` | the conversation file, when the harness writes one; for Pi and Oh My Pi, the session file |
+| `prompt_id` | the prompt the event's turn answers, the same on every event of that turn: Claude Code's `prompt_id`, Codex's `turn_id`, the id the Pi extension mints at `before_agent_start`; absent when the harness sends none |
 
 ## The events
 
@@ -31,6 +31,10 @@ hands the payload to every subscribed feature.
 | `Stop` | `stop_hook_active`, `last_assistant_message`, `context_tokens`, `context_window` | `limen-usage`, `limen-model`, `limen-inbox`, `limen-herd`, `limen-memex` |
 | `PostModelSwitch` | `to_model`, `context_tokens`, `context_window` | `limen-model`, `limen-usage` |
 | `SessionEnd` | `reason` | `limen-inbox`, `limen-herd`, `limen-memex` |
+
+Pi and Oh My Pi fill `last_assistant_message` from the run's final assistant message and leave
+it out when that holds no text; [integrations.md](integrations.md#pi-and-oh-my-pi) gives the
+translation.
 
 `limen-hooks-event-names` holds these names, and a subscription naming any other is refused.
 
