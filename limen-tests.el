@@ -506,6 +506,21 @@
           request '(limen-operation-failed "Request cancelled")))
         (should (= cancelled 1))))))
 
+(ert-deftest limen-skill-documents-review-thread-references ()
+  "FR-11: with the annotation operations, the agent learns the reference form."
+  (limen-tests--with-registry
+    (should-not (string-search "[ID] text" (limen-skill (limen-make-request
+                                                          :interface 'cli))))
+    (limen-register-operation
+     "annotation.show" (lambda (_arguments _context) nil)
+     :command "annotations show" :description "Show a thread." :effect 'read
+     :parameters nil)
+    (let ((skill (limen-skill (limen-make-request :interface 'cli))))
+      (should (string-search "[ID] text" skill))
+      (should (string-search "[thread ROOT] @file:lines" skill))
+      (should (string-search "limen annotations show ID" skill))
+      (should (string-search "limen annotations reply ID TEXT" skill)))))
+
 (ert-deftest limen-skill-reflects-the-live-operation-registry ()
   (limen-tests--with-registry
     (limen-register-operation

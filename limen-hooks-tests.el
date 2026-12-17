@@ -1064,6 +1064,32 @@ nothing to snapshot."
       (limen-close-session session)
       (delete-directory root t))))
 
+(ert-deftest limen-hooks-session-start-appends-subscriber-strings-after-the-skill ()
+  "AC-10, INV-8: a feature's string follows the skill; without one it reads as before."
+  (let* ((root (file-name-as-directory (make-temp-file "limen-hooks-start" t)))
+         (session (limen-open-session :provider 'claude :project-root root))
+         (limen-hooks-event-functions nil)
+         (start (limen-hooks-tests--hook-request
+                 "claude" "SessionStart" (limen-session-id session) root))
+         (skill (limen-skill (limen-hooks-tests--request root)))
+         (told nil))
+    (unwind-protect
+        (progn
+          (should (equal (limen-hooks-tests--context start root)
+                         (cons "SessionStart" skill)))
+          (let ((limen-hooks-event-functions
+                 (list (lambda (_provider payload &rest _)
+                         (push (alist-get 'context payload) told)
+                         "[thread r1] @code.el:1")
+                       (lambda (&rest _) nil)
+                       (lambda (&rest _) ""))))
+            (should (equal (limen-hooks-tests--context start root)
+                           (cons "SessionStart"
+                                 (concat skill "\n\n[thread r1] @code.el:1"))))
+            (should (equal told '(t)))))
+      (limen-close-session session)
+      (delete-directory root t))))
+
 ;;; Holder process
 
 (ert-deftest limen-hooks-io-serves-frames-a-hook-waits-for-first ()

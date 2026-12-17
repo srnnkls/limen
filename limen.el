@@ -1576,33 +1576,50 @@ Each function returns a JSON value, or nil to omit the section.")
          (and project (project-root project))
          default-directory))))
 
-(defun limen-skill (&optional context)
-  "Return the current agent skill for optional CONTEXT."
+(defconst limen--review-skill
   (concat
-   "# limen\n\n"
-   "Use `limen` to inspect or operate the local Emacs session.\n\n"
-   "## Commands\n\n"
-   "Run `limen --help` for the live command index and "
-   "`limen help COMMAND` for command-specific arguments. "
-   "Normal output is one JSON object.\n\n"
-   "## Operations\n\n"
-   (mapconcat
-    (lambda (operation)
-      (if-let* ((command (alist-get 'command operation)))
-          (format "- `limen %s` (%s, %s): %s"
-                  command
+   "## Review threads\n\n"
+   "A review turn reaches you as `[ID] text` below its thread's line "
+   "`[thread ROOT] @file:lines`; quote turns by their `[ID]`. "
+   "`limen annotations show ID` prints the whole thread of a thread or turn id, "
+   "and `limen annotations reply ID TEXT` adds your answer to it. Without a "
+   "reply, your final answer to a prompt that carried one turn joins its "
+   "thread.\n\n")
+  "The skill section on review threads, given while annotations can be shown.")
+
+(defun limen-skill (&optional context)
+  "Return the current agent skill for optional CONTEXT.
+It documents review threads while `annotation.show' is enabled."
+  (let ((operations (limen-operations context)))
+    (concat
+     "# limen\n\n"
+     "Use `limen` to inspect or operate the local Emacs session.\n\n"
+     "## Commands\n\n"
+     "Run `limen --help` for the live command index and "
+     "`limen help COMMAND` for command-specific arguments. "
+     "Normal output is one JSON object.\n\n"
+     "## Operations\n\n"
+     (mapconcat
+      (lambda (operation)
+        (if-let* ((command (alist-get 'command operation)))
+            (format "- `limen %s` (%s, %s): %s"
+                    command
+                    (alist-get 'name operation)
+                    (alist-get 'effect operation)
+                    (alist-get 'description operation))
+          (format "- `%s` (%s): %s"
                   (alist-get 'name operation)
                   (alist-get 'effect operation)
-                  (alist-get 'description operation))
-        (format "- `%s` (%s): %s"
-                (alist-get 'name operation)
-                (alist-get 'effect operation)
-                (alist-get 'description operation))))
-    (limen-operations context) "\n")
-   "\n\n"
-   "## Authority\n\n"
-   "This interface uses the current user's local Emacs server. It reduces "
-   "accidental misuse and payload quoting errors; it is not a sandbox.\n"))
+                  (alist-get 'description operation))))
+      operations "\n")
+     "\n\n"
+     (and (seq-find (lambda (operation)
+                      (equal (alist-get 'name operation) "annotation.show"))
+                    operations)
+          limen--review-skill)
+     "## Authority\n\n"
+     "This interface uses the current user's local Emacs server. It reduces "
+     "accidental misuse and payload quoting errors; it is not a sandbox.\n")))
 
 (defun limen--success (operation result)
   "Return a successful envelope for OPERATION and RESULT."
