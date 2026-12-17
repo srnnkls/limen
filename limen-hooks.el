@@ -1002,6 +1002,14 @@ waits on it."
   (when-let* ((entry (limen-provider (intern provider))))
     (limen-provider-turn-context-events entry)))
 
+(defun limen-hooks--prompt-id (provider payload)
+  "Return the id PROVIDER's hook PAYLOAD gives the prompt it belongs to.
+Every event of one turn gives the same id: Claude's `prompt_id', Codex's
+`turn_id', the one the Pi extension mints.  Nil comes back for a
+payload without one."
+  (ignore provider payload)
+  (error "Not implemented"))
+
 (defun limen-hooks-output (request context)
   "Return the hook output for the CLI REQUEST in CONTEXT, or an empty string."
   (let ((provider (alist-get 'provider request)))
