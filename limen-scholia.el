@@ -61,10 +61,9 @@
 (declare-function scholia-reload-annotations "ext:scholia-core"
                   (file &optional session))
 (declare-function scholia-chain-at-point "ext:scholia-core" ())
-(declare-function scholia-export-turn-reference "ext:scholia-export" (turn))
 (declare-function scholia-export-thread-reference "ext:scholia-export" (root file))
-(declare-function scholia-export-thread-payload "ext:scholia-export"
-                  (session file thread &optional marked))
+(declare-function scholia-export-thread-turns-payload "ext:scholia-export"
+                  (session file thread turns &optional marked))
 (declare-function scholia-export-session "ext:scholia-export"
                   (sessions &optional target format))
 (declare-function scholia-export--session-record "ext:scholia-export"
@@ -355,12 +354,8 @@ the one it names."
                                    (limen-scholia--turn-record
                                     turn turns (limen-scholia--turn-p id turn)))
                                  shown)))
-      (text . ,(if since
-                   (string-join (cons reference
-                                      (mapcar #'scholia-export-turn-reference shown))
-                                "\n\n")
-                 (scholia-export-thread-payload
-                  (limen-scholia--thread-session thread) file turns id))))))
+      (text . ,(scholia-export-thread-turns-payload
+                (limen-scholia--thread-session thread) file turns shown id)))))
 
 (defun limen-scholia--text (arguments)
   "Return ARGUMENTS' text, or signal invalid arguments when it is blank."
