@@ -72,6 +72,7 @@
 (declare-function scholia-export-turn-payload "ext:scholia-export"
                   (file thread turn &optional introduce))
 (declare-function scholia-db-make-id "ext:scholia-db" ())
+(declare-function scholia-export-thread-reference "ext:scholia-export" (root file))
 (declare-function scholia-db-make-annotation "ext:scholia-db"
                   (id text beg end annotated-text &optional color position reply-to))
 (declare-function scholia-db-add-reply "ext:scholia-db" (session-file file reply))
@@ -1466,10 +1467,34 @@ and the thread reloads where it is visited (FR-10, FR-19)."
         (scholia-db-add-agent-turn (scholia-session-file session) file turn)
         (limen-review--redraw session file)))))
 
+(defconst limen-review--rebuild-sources '("compact" "clear" "resume")
+  "The `SessionStart' sources after which an agent no longer holds its threads.")
+
 (defun limen-review--open-thread-lines (name)
-  "Return the reference lines of agent NAME's open threads."
-  (ignore name)
-  (error "Not implemented"))
+  "Return the reference lines of agent NAME's open threads.
+A thread is NAME's when its root's `:review-agent', or else its
+session's binding, names NAME, and open while its last turn is not an
+agent's (AD-15, AD-20)."
+  (when (limen-review--scholia-loaded-p)
+    (let (lines)
+      (dolist (session (scholia-session-list))
+        (let ((session-file (scholia-session-file session))
+              (binding (limen-review-binding session)))
+          (dolist (file (scholia-db-files session-file))
+            (dolist (thread (limen-review-threads
+                             (limen-review--stored-turns session-file file)))
+              (when (and (equal (limen-review-thread-agent (car thread) binding) name)
+                         (not (limen-review--agent-turn-p (car (last thread)))))
+                (push (scholia-export-thread-reference (car thread) file) lines))))))
+      (nreverse lines))))
+
+(defun limen-review--open-threads-context (name)
+  "Return the context listing agent NAME's open threads, or nil for none."
+  (when-let* ((lines (with-demoted-errors "Cannot list review threads: %S"
+                       (limen-review--open-thread-lines name))))
+    (string-join (cons "Open review threads; `limen annotations show ID` prints one:"
+                       lines)
+                 "\n")))
 
 (defun limen-review--on-event (provider payload _session _context)
   "Handle PROVIDER's hook PAYLOAD for the review feature.
@@ -1479,7 +1504,9 @@ pane's agent type a turn that waited for a receiver.  A
 `UserPromptSubmit' of a receiver awaiting deliveries opens the prompt
 when it carries one of them, and a `Stop' adds the answer to the thread
 its prompt opened; both scan the transcript of a receiver awaiting
-deliveries.  Other events return at once (TR-2)."
+deliveries.  Other events return at once (TR-2).  Only a `SessionStart'
+after compaction, clear or resume answers, with the reference lines of
+the pane's agent's open threads (FR-11, AD-6)."
   (pcase (alist-get 'hook_event_name payload)
     ((and event (or "SessionStart" "UserPromptSubmit" "Stop"))
      (when-let* ((pane (limen-review--string (alist-get 'pane payload)))
@@ -1490,21 +1517,24 @@ deliveries.  Other events return at once (TR-2)."
          (pcase event
            ("SessionStart"
             (when name
-              (limen-review--drain name)))
+              (limen-review--drain name)
+              (when (member (alist-get 'source payload) limen-review--rebuild-sources)
+                (limen-review--open-threads-context name))))
            ("UserPromptSubmit"
             (let ((awaiting (limen-review--deliveries-of
                              (limen-review-receiver-session-id receiver))))
               (limen-review--open-prompt name receiver (alist-get 'prompt_id payload)
                                          (alist-get 'prompt payload))
               (when awaiting
-                (limen-review-scan receiver))))
+                (limen-review-scan receiver))
+              nil))
            ("Stop"
             (limen-review--ingest receiver (alist-get 'prompt_id payload)
                                   (alist-get 'last_assistant_message payload))
             (when (limen-review--deliveries-of
                    (limen-review-receiver-session-id receiver))
-              (limen-review-scan receiver))))))))
-  nil)
+              (limen-review-scan receiver))
+            nil)))))))
 
 ;;; Views
 

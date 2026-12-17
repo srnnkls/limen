@@ -212,11 +212,12 @@ so the events it reads are installed along with it.  Each receives the
 provider name, the decoded payload extended with the `server' socket
 and the `pane', the hc terminal id the hook ran in, the resolved Limen
 session or nil, and the request context.  The payload's `context' is
-non-nil when the answer carries context: on a `UserPromptSubmit' event,
-or mid-turn on one of the provider's `turn-context-events', for an agent
-the hook answers.  A string a function returns then joins that context;
-otherwise it is dropped, so a function hands over text only when
-`context' says so.")
+non-nil when the answer carries context: on a `UserPromptSubmit' or
+`SessionStart' event, or mid-turn on one of the provider's
+`turn-context-events', for an agent the hook answers.  A string a
+function returns then joins that context, after the skill on
+`SessionStart'; otherwise it is dropped, so a function hands over text
+only when `context' says so.")
 
 (defvar limen-hooks--drafts (make-hash-table :test #'eq)
   "Rendered text and context of the latest Herdr context per session.")
@@ -1039,7 +1040,8 @@ payload without one."
                             `((server . ,server) (pane . ,pane)
                               (context . ,(and answered
                                                (or turn-p
-                                                   (equal event "UserPromptSubmit"))
+                                                   (member event '("UserPromptSubmit"
+                                                                   "SessionStart")))
                                                t)))))
            (extra (delq nil
                         (mapcar (lambda (function)
@@ -1052,7 +1054,8 @@ payload without one."
            (text (when answered
                    (pcase event
                      ((guard turn-p) (string-join extra "\n\n"))
-                     ("SessionStart" (limen-skill context))
+                     ("SessionStart"
+                      (string-join (cons (limen-skill context) extra) "\n\n"))
                      ("UserPromptSubmit"
                       (string-join
                        (delq nil

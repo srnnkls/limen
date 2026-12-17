@@ -24,11 +24,11 @@ hands the payload to every subscribed feature.
 
 | Event | Further fields | Read by |
 | --- | --- | --- |
-| `SessionStart` | `source` (`startup`, `resume`, `clear`, `compact`, `fork`), `model`, `context_tokens`, `context_window` | skill injection, `limen-herd`, `limen-model`, `limen-usage` |
-| `UserPromptSubmit` | `prompt` | the context block, `limen-herd`, `limen-inbox`, `limen-memex` |
+| `SessionStart` | `source` (`startup`, `resume`, `clear`, `compact`, `fork`), `model`, `context_tokens`, `context_window` | skill injection, `limen-herd`, `limen-model`, `limen-usage`, `limen-review` |
+| `UserPromptSubmit` | `prompt` | the context block, `limen-herd`, `limen-inbox`, `limen-memex`, `limen-review` |
 | `PreToolUse` | `tool_name`, `tool_input`, `tool_use_id` | `limen-inbox` |
 | `PostToolUse` | `tool_name`, `tool_input` (with `file_path` for an edit), `tool_use_id` | edit review, `limen-inbox`, `limen-memex` |
-| `Stop` | `stop_hook_active`, `last_assistant_message`, `context_tokens`, `context_window` | `limen-usage`, `limen-model`, `limen-inbox`, `limen-herd`, `limen-memex` |
+| `Stop` | `stop_hook_active`, `last_assistant_message`, `context_tokens`, `context_window` | `limen-usage`, `limen-model`, `limen-inbox`, `limen-herd`, `limen-memex`, `limen-review` |
 | `PostModelSwitch` | `to_model`, `context_tokens`, `context_window` | `limen-model`, `limen-usage` |
 | `SessionEnd` | `reason` | `limen-inbox`, `limen-herd`, `limen-memex` |
 
@@ -59,7 +59,10 @@ the others lack. Subscribing the same feature again replaces its specs.
 
 `:function` joins `limen-hooks-event-functions`. It is called for every answered event, not only
 the subscribed ones, with the provider name, the payload, the resolved Limen session or nil, and
-the request. A string it returns for `UserPromptSubmit` follows the context block.
+the request. The payload's `context` is non-nil when the answer carries context: on
+`UserPromptSubmit` and `SessionStart`, and on a harness's mid-turn context events, for an agent the
+hook answers. A string the function returns then joins the answer: on `UserPromptSubmit` after the
+context block, on `SessionStart` after the skill. Any other return is dropped.
 
 Subscribing requests the missing hooks through `limen-hooks-request-install`, under the
 feature's name. Requests from the same command, or from startup, share one `y-or-n-p` per
@@ -94,8 +97,12 @@ A tool matcher lists names joined by `|`. Claude Code reads it as exact names, C
 {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "..."}}
 ```
 
-when there is context to add, and every other event with nothing. A harness that runs the hook
-natively injects the context itself; the Pi extension injects it as a message.
+when there is context to add, and every other event with nothing. `SessionStart` carries the skill
+(`limen skill`), then each subscriber's string. `review-threads` adds one after `compact`, `clear`
+and `resume`: the reference line `[thread ROOT] @file:lines` of every open thread of the pane's
+agent, since the conversation that held them is gone or summarised. After `startup` and `fork` it
+adds nothing. A harness that runs the hook natively injects the context itself; the Pi extension
+injects it as a message.
 
 ## Transports
 

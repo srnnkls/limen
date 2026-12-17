@@ -799,5 +799,36 @@ and RELOADS, the (FILE SESSION) of each reload, newest first."
       (limen-review-tests--answer "s1" "p3" "Late.")
       (should-not (limen-review-tests--agent-turns session-file file)))))
 
+;;; Context after rebuild
+
+(ert-deftest limen-review-open-threads-are-the-agent-s-unanswered-ones ()
+  "AC-10, AD-20: the binding or a root's agent decides; an answered thread is closed."
+  (limen-review-tests--with-store file
+    (let* ((scholia-export-directory (file-name-directory file))
+           (review (scholia-session-file "review"))
+           (other (scholia-session-file "other"))
+           (open (scholia-db-add-root review file 1 2 "Why alpha?"))
+           (answered (scholia-db-add-root review file 3 3 "And gamma?"))
+           (moved (scholia-db-add-root review file 2 2 "Beta?" :review-agent "critic"))
+           (borrowed (scholia-db-add-root other file 3 3 "Gamma?" :review-agent "reviewer"))
+           (foreign (scholia-db-add-root other file 1 1 "Alpha?")))
+      (ignore moved foreign)
+      (limen-review-tests--bound review)
+      (limen-review-tests--bound other "critic")
+      (limen-review-tests--reply review file open "And beta?")
+      (scholia-db-add-agent-turn
+       review file
+       (scholia-db-annotation-set-agent
+        (scholia-db-make-annotation (scholia-db-make-id) "Fine." nil nil nil nil nil
+                                    (scholia-db-annotation-id answered))
+        "reviewer" "s1" "p1"))
+      (should (equal (sort (limen-review--open-thread-lines "reviewer") #'string<)
+                     (sort (list (format "[thread %s] @code.el:1-2"
+                                         (scholia-db-annotation-id open))
+                                 (format "[thread %s] @code.el:3"
+                                         (scholia-db-annotation-id borrowed)))
+                           #'string<)))
+      (should-not (limen-review--open-thread-lines "nobody")))))
+
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

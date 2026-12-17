@@ -740,5 +740,30 @@ writes to session review."
                                (gethash "s1" limen-review--prompts))
                        '(t nil)))))))
 
+;;; Context after rebuild
+
+(ert-deftest limen-review-session-start-lists-open-threads-after-a-rebuild ()
+  "FR-11, AC-10: compact, clear and resume list; other sources answer nothing."
+  (limen-review-tests--with-state
+    (let ((threads '("[thread r1] @a.el:1" "[thread r2] @b.el:2-3"))
+          asked)
+      (cl-letf (((symbol-function 'limen-review--open-thread-lines)
+                 (lambda (name) (push name asked) threads)))
+        (should-not (limen-review-tests--event "SessionStart" "s1" '(source . "compact")))
+        (limen-review--on-herdr-event limen-review-tests--socket "snapshot"
+                                      (limen-review-tests--entry "t7" "reviewer"))
+        (dolist (source '("compact" "clear" "resume"))
+          (let ((answer (limen-review-tests--event "SessionStart" "s1"
+                                                   `(source . ,source))))
+            (should (string-search "[thread r1] @a.el:1\n[thread r2] @b.el:2-3"
+                                   answer))
+            (should (string-search "limen annotations show" answer))))
+        (should (equal asked '("reviewer" "reviewer" "reviewer")))
+        (dolist (source '("startup" "fork" nil))
+          (should-not (limen-review-tests--event "SessionStart" "s1"
+                                                 `(source . ,source))))
+        (setq threads nil)
+        (should-not (limen-review-tests--event "SessionStart" "s1" '(source . "compact")))))))
+
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here
