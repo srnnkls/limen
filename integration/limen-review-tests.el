@@ -7,6 +7,7 @@
 (require 'scholia-test-helper)
 (require 'scholia-export)
 (require 'limen-review)
+(require 'limen-fixtures-tests)
 
 (defvar herdr-agent-event-functions)
 (defvar scholia-review-send-function)
@@ -219,6 +220,9 @@ Every synchronous herdr call fails (TR-6)."
          (limen-review--fallbacks (make-hash-table :test #'equal))
          (limen-review--queue (make-hash-table :test #'equal))
          (limen-review--busy (make-hash-table :test #'equal))
+         (limen-review--deliveries (make-hash-table :test #'equal))
+         (limen-review--scans (make-hash-table :test #'equal))
+         (limen-review--indexed nil)
          (limen-review-tests--typed nil))
      (cl-letf (((symbol-function 'herdr-request)
                 (lambda (&rest _) (error "Synchronous herdr-request")))
@@ -477,6 +481,116 @@ Every synchronous herdr call fails (TR-6)."
                                   scholia-session-switch-hook))
                 (should (= (hash-table-count limen-review--queue) 0)))
             (limen-review-mode -1)))))))
+
+;;; Delivery
+
+(defun limen-review-tests--transcript (prompt other)
+  "Write a Claude transcript whose prompts carry PROMPT and the rest OTHER."
+  (limen-fixtures-transcript-file 'claude prompt other))
+
+(defun limen-review-tests--stop (session-id transcript)
+  "Report the Stop of receiver SESSION-ID writing TRANSCRIPT in pane t7."
+  (limen-review--on-event
+   "claude"
+   `((hook_event_name . "Stop") (session_id . ,session-id)
+     (transcript_path . ,transcript)
+     (server . ,limen-review-tests--socket) (pane . "t7"))
+   nil nil))
+
+(defun limen-review-tests--await-scans ()
+  "Wait until no transcript scan runs."
+  (while (seq-some (lambda (scan)
+                     (process-live-p (limen-review-scan-process scan)))
+                   (hash-table-values limen-review--scans))
+    (accept-process-output nil 0.05)))
+
+(ert-deftest limen-review-stop-confirms-typed-turns-and-failed-typing ()
+  "AC-7, AC-21: a typing errback does not keep a turn from being delivered."
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (let* ((session-file (scholia-session-file "review"))
+             (root (scholia-db-add-root session-file file 1 2 "Why alpha?")))
+        (limen-review-tests--bound session-file)
+        (limen-review-tests--agent "idle")
+        (limen-review-tests--session-start "s1")
+        (let ((first (scholia-db-annotation-id
+                      (limen-review-accept "review" file (scholia-db-annotation-id root)
+                                           "And \"beta\"?\nSee below."))))
+          (funcall (nth 3 (car limen-review-tests--typed)) nil)
+          (limen-review-tests--agent "working")
+          (limen-review-tests--agent "idle")
+          (let* ((second (scholia-db-annotation-id
+                          (limen-review-accept "review" file
+                                               (scholia-db-annotation-id root) "Gamma?")))
+                 (texts (mapcar #'limen-review-tests--text limen-review-tests--typed))
+                 (transcript (limen-review-tests--transcript
+                              (string-join (reverse texts) "\n\n") "unrelated")))
+            (unwind-protect
+                (progn
+                  (should (= (length texts) 2))
+                  (funcall (nth 4 (car limen-review-tests--typed))
+                           '(herdr-error "Timed out"))
+                  (should (equal (limen-review-tests--state session-file file first)
+                                 '(typed)))
+                  (should (equal (limen-review-tests--state session-file file second)
+                                 '(typing)))
+                  (limen-review-tests--stop "s1" transcript)
+                  (limen-review-tests--await-scans)
+                  (should (equal (limen-review-tests--state session-file file first)
+                                 '(delivered)))
+                  (should (equal (limen-review-tests--state session-file file second)
+                                 '(delivered)))
+                  (should-not (gethash "s1" limen-review--deliveries)))
+              (delete-file transcript))))))))
+
+(ert-deftest limen-review-header-in-tool-output-delivers-nothing ()
+  "AC-19: `annotations show' output quoting the header is no delivery."
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (let* ((session-file (scholia-session-file "review"))
+             (root (scholia-db-add-root session-file file 1 2 "Why alpha?")))
+        (limen-review-tests--bound session-file)
+        (limen-review-tests--agent "idle")
+        (limen-review-tests--session-start "s1")
+        (let* ((id (scholia-db-annotation-id
+                    (limen-review-accept "review" file (scholia-db-annotation-id root)
+                                         "And beta?")))
+               (transcript (limen-review-tests--transcript
+                            "Something else" (format "[%s] And beta?" id))))
+          (unwind-protect
+              (progn
+                (funcall (nth 3 (car limen-review-tests--typed)) nil)
+                (limen-review-tests--stop "s1" transcript)
+                (limen-review-tests--await-scans)
+                (should (equal (limen-review-tests--state session-file file id) '(typed)))
+                (should (= (length (gethash "s1" limen-review--deliveries)) 1)))
+            (delete-file transcript)))))))
+
+(ert-deftest limen-review-index-rebuilds-typing-sends-from-the-store ()
+  "TR-3: a send typing when Emacs went down is scanned for after restart."
+  (limen-review-tests--with-store file
+    (let* ((session-file (scholia-session-file "review"))
+           (root (scholia-db-add-root session-file file 1 1 "Why alpha?"))
+           (typing (limen-review-tests--reply
+                    session-file file root "Still there?"
+                    (append (scholia-db-make-send :kind 'agent :agent "reviewer"
+                                                  :session-id "s1"
+                                                  :transcript "/transcripts/s1.jsonl")
+                            '(:queued "q" :typing "t"))))
+           (id (scholia-db-annotation-id typing))
+           (transcript (limen-review-tests--transcript
+                        (format "[thread %s] @code.el:1\n[%s] Still there?"
+                                (scholia-db-annotation-id root) id)
+                        "unrelated")))
+      (limen-review-tests--bound session-file)
+      (unwind-protect
+          (limen-review-tests--typing
+            (limen-review-tests--stop "s1" transcript)
+            (limen-review-tests--await-scans)
+            (should-not limen-review-tests--typed)
+            (should (equal (limen-review-tests--state session-file file id)
+                           '(delivered))))
+        (delete-file transcript)))))
 
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

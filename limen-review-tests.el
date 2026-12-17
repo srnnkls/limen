@@ -3,6 +3,7 @@
 (require 'cl-lib)
 (require 'ert)
 (require 'limen-review)
+(require 'limen-fixtures-tests)
 
 (defvar herdr-agent-event-functions)
 (defvar herdr-socket-path)
@@ -42,6 +43,9 @@ KEYS may set :status, :session, :path and :agent."
          (limen-review--fallbacks (make-hash-table :test #'equal))
          (limen-review--queue (make-hash-table :test #'equal))
          (limen-review--busy (make-hash-table :test #'equal))
+         (limen-review--deliveries (make-hash-table :test #'equal))
+         (limen-review--scans (make-hash-table :test #'equal))
+         (limen-review--indexed t)
          (limen--sessions (make-hash-table :test #'eq)))
      (cl-letf (((symbol-function 'herdr-agent-get)
                 (lambda (&rest _) (error "Synchronous herdr-agent-get")))
@@ -504,6 +508,149 @@ writes to session review."
                                       (limen-review-tests--entry "t7" "reviewer"
                                                                  :status "idle"))
         (should (equal typed '("a")))))))
+
+;;; Delivery
+
+(ert-deftest limen-review-needle-is-the-header-as-json-escapes-it ()
+  (should (equal (limen-review-needle "a1" "\n  Why \"this\" \\ é?\t \nSecond")
+                 "[a1] Why \\\"this\\\" \\\\ é?"))
+  (should (equal (limen-review-needle "a1" "tab\there\x01") "[a1] tab\\there\\u0001"))
+  (should (equal (limen-review-delivery-needle
+                  (limen-review--make-delivery :turn "a1" :text "Why \"x\"?"))
+                 "[a1] Why \\\"x\\\"?")))
+
+(defun limen-review-tests--delivery (turn text &optional session-id)
+  "Return a delivery of TURN carrying TEXT to receiver SESSION-ID, s1 by default."
+  (limen-review--make-delivery :session "review" :turn turn :text text
+                               :send-id (concat "send-" turn)
+                               :session-id (or session-id "s1") :agent "reviewer"))
+
+(defun limen-review-tests--index (&rest deliveries)
+  "Put DELIVERIES into the delivery index."
+  (mapc #'limen-review--index-add deliveries))
+
+(defun limen-review-tests--await-scans ()
+  "Wait until no transcript scan runs."
+  (while (seq-some (lambda (scan)
+                     (process-live-p (limen-review-scan-process scan)))
+                   (hash-table-values limen-review--scans))
+    (accept-process-output nil 0.05)))
+
+(defmacro limen-review-tests--marking (marked &rest body)
+  "Run BODY recording the sends marked delivered into MARKED."
+  (declare (indent 1) (debug (symbolp body)))
+  `(cl-letf (((symbol-function 'scholia-session-file)
+              (lambda (&optional name) (concat "/sessions/" name)))
+             ((symbol-function 'scholia-db-update-send)
+              (lambda (file id send-id &rest fields)
+                (push (list file id send-id (car fields)) ,marked)
+                fields)))
+     ,@body))
+
+(defun limen-review-tests--receiver (transcript &optional provider)
+  (limen-review--make-receiver :session-id "s1" :transcript transcript
+                               :provider (or provider 'claude)))
+
+(ert-deftest limen-review-scan-counts-a-header-in-user-prompts-only ()
+  "A header in tool output of `annotations show' leaves its turn unconfirmed."
+  (pcase-dolist (`(,provider . ,harness) '((claude . claude) (codex . codex)
+                                           (pi . pi) (omp . pi)))
+    (ert-info ((symbol-name provider))
+      (limen-review-tests--with-state
+        (let* ((shown (limen-review-tests--delivery "a1" "Why \"alpha\"?"))
+               (typed (limen-review-tests--delivery "b2" "And beta?\nMore"))
+               (file (limen-fixtures-transcript-file
+                      harness "[b2] And beta?\nMore" "[a1] Why \"alpha\"?"))
+               marked)
+          (unwind-protect
+              (limen-review-tests--marking marked
+                (limen-review-tests--index shown typed)
+                (should (processp (limen-review-scan
+                                   (limen-review-tests--receiver file provider))))
+                (limen-review-tests--await-scans)
+                (should (equal (mapcar #'butlast marked)
+                               '(("/sessions/review" "b2" "send-b2"))))
+                (should (eq (nth 3 (car marked)) :delivered))
+                (should (equal (gethash "s1" limen-review--deliveries) (list shown))))
+            (delete-file file)))))))
+
+(ert-deftest limen-review-scan-runs-once-per-receiver-and-again-after ()
+  (limen-review-tests--with-state
+    (let ((file (limen-fixtures-transcript-file 'claude "[x9] Other" "[a1] Why?"))
+          (started 0)
+          (make (symbol-function 'make-process))
+          marked)
+      (unwind-protect
+          (limen-review-tests--marking marked
+            (cl-letf (((symbol-function 'make-process)
+                       (lambda (&rest arguments)
+                         (cl-incf started)
+                         (apply make arguments))))
+              (limen-review-tests--index (limen-review-tests--delivery "a1" "Why?"))
+              (let ((receiver (limen-review-tests--receiver file)))
+                (should (limen-review-scan receiver))
+                (should-not (limen-review-scan receiver))
+                (should-not (limen-review-scan receiver))
+                (should (= started 1))
+                (limen-review-tests--await-scans)
+                (should (= started 2))
+                (limen-review-tests--await-scans)
+                (should (= started 2))
+                (should-not marked)
+                (should-not (limen-review--scan-due-p "s1" file))
+                (write-region "{}\n" nil file t 'silent)
+                (should (limen-review--scan-due-p "s1" file)))))
+        (delete-file file)))))
+
+(ert-deftest limen-review-scan-leaves-a-receiver-without-turns-alone ()
+  (limen-review-tests--with-state
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest _) (error "Scanned without a turn to find"))))
+      (should-not (limen-review-scan (limen-review-tests--receiver "/t/s1.jsonl")))
+      (limen-review-tests--index (limen-review-tests--delivery "a1" "Why?"))
+      (should-not (limen-review-scan (limen-review-tests--receiver
+                                      "/nonexistent/s1.jsonl"))))))
+
+(ert-deftest limen-review-prompt-and-stop-scan-a-receiver-with-turns ()
+  (limen-review-tests--with-state
+    (let (scanned)
+      (cl-letf (((symbol-function 'limen-review-scan)
+                 (lambda (receiver)
+                   (push (limen-review-receiver-session-id receiver) scanned))))
+        (limen-review-tests--index (limen-review-tests--delivery "a1" "Why?"))
+        (limen-review-tests--event "UserPromptSubmit" "s1" '(prompt . "hi"))
+        (limen-review-tests--event "Stop" "s1")
+        (limen-review-tests--event "Stop" "s2")
+        (limen-review-tests--event "SessionStart" "s1")
+        (limen-review-tests--event "PostToolUse" "s1")
+        (should (equal scanned '("s1" "s1")))))))
+
+(ert-deftest limen-review-other-events-cost-one-lookup ()
+  (limen-review-tests--with-state
+    (limen-review-tests--index (limen-review-tests--delivery "a1" "Why?"))
+    (cl-letf (((symbol-function 'limen-review--deliveries-of)
+               (lambda (&rest _) (error "Looked up the index on an unread event")))
+              ((symbol-function 'limen-server-key)
+               (lambda (&rest _) (error "Resolved a server for an unread event")))
+              ((symbol-function 'limen-review-scan)
+               (lambda (&rest _) (error "Scanned on an unread event"))))
+      (dolist (event '("PreToolUse" "PostToolUse" "SessionEnd" "PostModelSwitch"))
+        (should-not (limen-review-tests--event event "s1"))))))
+
+(ert-deftest limen-review-index-builds-lazily-on-the-first-event ()
+  (limen-review-tests--with-state
+    (let ((limen-review--indexed nil)
+          (built 0))
+      (cl-letf (((symbol-function 'limen-review--index-all)
+                 (lambda ()
+                   (cl-incf built)
+                   (setq limen-review--indexed t)))
+                ((symbol-function 'limen-review-scan) #'ignore))
+        (limen-review-tests--event "SessionStart" "s1")
+        (should (= built 0))
+        (limen-review-tests--event "UserPromptSubmit" "s1")
+        (limen-review-tests--event "Stop" "s1")
+        (should (= built 1))))))
 
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

@@ -2,6 +2,7 @@
 
 (require 'ert)
 (require 'limen-transcript)
+(require 'limen-fixtures-tests)
 
 (defun limen-transcript-tests--file (text)
   "Write TEXT to a temporary transcript and return its name."
@@ -140,6 +141,33 @@
         (should (equal (alist-get 'model (limen-transcript-answer file 'claude))
                        "claude-opus-5-5"))
       (delete-file file))))
+
+;;; The prompts
+
+(ert-deftest limen-transcript-prompt-reads-only-user-prompt-records ()
+  "Tool output, notes, summaries, subagents and answers hold no prompt."
+  (pcase-dolist (`(,provider . ,harness) '((claude . claude) (codex . codex)
+                                           (pi . pi) (omp . pi) (nil . claude)
+                                           (nil . codex) (nil . pi)))
+    (dolist (line (split-string (limen-fixtures-transcript
+                                 harness "[a1] Why \"alpha\"?" "[b2] Shown")
+                                "\n" t))
+      (ert-info ((format "%s: %s" provider line))
+        (let ((prompt (limen-transcript-prompt line provider)))
+          (if (string-search "[a1]" line)
+              (should (string-search "[a1] Why \"alpha\"?" prompt))
+            (should-not prompt)))))))
+
+(ert-deftest limen-transcript-prompt-reads-no-other-harness-s-records ()
+  (let ((claude (car (split-string (limen-fixtures-transcript
+                                    'claude "[a1] Why?" "x")
+                                   "\n" t))))
+    (should (equal (limen-transcript-prompt claude 'claude)
+                   "[thread r1] @code.el:1-2\n[a1] Why?"))
+    (should-not (limen-transcript-prompt claude 'codex))
+    (should-not (limen-transcript-prompt claude 'pi))
+    (should-not (limen-transcript-prompt claude 'cursor))
+    (should-not (limen-transcript-prompt "not json" 'claude))))
 
 (provide 'limen-transcript-tests)
 ;;; limen-transcript-tests.el ends here
