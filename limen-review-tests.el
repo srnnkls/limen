@@ -8,6 +8,7 @@
 (defvar herdr-agent-event-functions)
 (defvar herdr-socket-path)
 (defvar scholia-thread-status-function)
+(defvar scholia-thread-reply-function)
 
 (defconst limen-review-tests--socket "/tmp/alpha.sock")
 
@@ -764,6 +765,83 @@ writes to session review."
                                                  `(source . ,source))))
         (setq threads nil)
         (should-not (limen-review-tests--event "SessionStart" "s1" '(source . "compact")))))))
+
+(ert-deftest limen-review-mode-sets-the-thread-reply-function ()
+  (let ((limen-hooks--subscriptions nil)
+        (limen-hooks-event-functions nil)
+        (herdr-agent-event-functions nil)
+        (scholia-thread-reply-function nil))
+    (limen-review-tests--with-state
+      (cl-letf (((symbol-function 'limen-hooks-request-install) #'ignore)
+                ((symbol-function 'limen-hooks--remove-groups) #'ignore)
+                ((symbol-function 'herdr-agent-list-async) #'ignore))
+        (unwind-protect
+            (progn
+              (limen-review-mode 1)
+              (should (eq scholia-thread-reply-function #'limen-review-reply))
+              (limen-review-mode -1)
+              (should-not scholia-thread-reply-function))
+          (limen-review-mode -1))))))
+
+(defmacro limen-review-tests--composing (calls reader &rest body)
+  "Run BODY replying to a two-turn thread, recording CALLS newest first.
+READER stands in for `limen-message-read-thread'."
+  (declare (indent 2) (debug (symbolp form body)))
+  `(limen-review-tests--with-state
+     (cl-letf (((symbol-function 'scholia-db-annotation-id) #'car)
+               ((symbol-function 'scholia-db-annotation-text) #'cadr)
+               ((symbol-function 'scholia-db-annotation-beg) (lambda (_) 1))
+               ((symbol-function 'scholia-db-annotation-end) (lambda (_) 6))
+               ((symbol-function 'scholia-db-annotation-author-kind) #'caddr)
+               ((symbol-function 'limen-review--thread)
+                (lambda (session file root)
+                  (push (list 'thread session file root) ,calls)
+                  '(("root" "Why alpha?" nil) ("a1" "Alpha is fine." agent))))
+               ((symbol-function 'scholia-view-hide-thread)
+                (lambda (file root) (push (list 'hide file root) ,calls)))
+               ((symbol-function 'scholia-view-show-thread)
+                (lambda (file root) (push (list 'show file root) ,calls)))
+               ((symbol-function 'limen-message-read-thread) ,reader)
+               ((symbol-function 'limen-review-accept)
+                (lambda (&rest arguments) (push (cons 'accept arguments) ,calls))))
+       (with-temp-buffer
+         (insert "alpha\nbeta\n")
+         ,@body))))
+
+(ert-deftest limen-review-reply-writes-the-turn-with-the-thread-hidden ()
+  "AC-15: the composer hides the thread, writes through accept, shows it again."
+  (let (calls)
+    (limen-review-tests--composing calls
+        (lambda (root turns bounds)
+          (push (list 'read root turns bounds) calls)
+          "And beta?")
+      (limen-review-reply "review" "/src/code.el" '("root" "Why alpha?" nil))
+      (should (equal (reverse calls)
+                     '((thread "review" "/src/code.el" "root")
+                       (hide "/src/code.el" "root")
+                       (read "root" ((user . "Why alpha?") (agent . "Alpha is fine."))
+                             (1 . 6))
+                       (accept "review" "/src/code.el" "root" "And beta?")
+                       (show "/src/code.el" "root")))))))
+
+(ert-deftest limen-review-reply-shows-the-thread-again-when-cancelled ()
+  (let (calls)
+    (limen-review-tests--composing calls
+        (lambda (&rest _) (signal 'quit nil))
+      (should (eq (condition-case nil
+                      (limen-review-reply "review" "/src/code.el" '("root" "Why alpha?" nil))
+                    (quit 'quit))
+                  'quit))
+      (should (equal (car calls) '(show "/src/code.el" "root")))
+      (should-not (assq 'accept calls)))))
+
+(ert-deftest limen-review-reply-writes-nothing-blank ()
+  (let (calls)
+    (limen-review-tests--composing calls
+        (lambda (&rest _) " \n")
+      (limen-review-reply "review" "/src/code.el" '("root" "Why alpha?" nil))
+      (should-not (assq 'accept calls))
+      (should (equal (car calls) '(show "/src/code.el" "root"))))))
 
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

@@ -1634,5 +1634,81 @@ where Codex ended up in PLACE."
           (limen-message-cycle-annotations)
           (should (equal limen-message--picked-annotations '(nil))))))))
 
+(defmacro limen-message-tests--thread-field (reader &rest body)
+  "Evaluate BODY with READER standing in for `cera-read-stack'.
+Panes are the plists `cera-pane' was called with, and drafts start out
+empty."
+  (declare (indent 1) (debug (form body)))
+  `(with-temp-buffer
+     (insert "alpha\nbeta\n")
+     (let ((limen-message--drafts (make-hash-table :test #'equal))
+           (limen-message-markdown nil))
+       (cl-letf (((symbol-function 'cera-pane) (lambda (&rest properties) properties))
+                 ((symbol-function 'cera-read-stack) ,reader))
+         ,@body))))
+
+(defun limen-message-tests--rule-face (pane)
+  "Return the face of the rule PANE draws beside its turn."
+  (let ((text (car (car (plist-get pane :text)))))
+    (get-text-property (string-search limen-message-rule text) 'face text)))
+
+(ert-deftest limen-message-thread-field-shows-the-last-turns-over-the-draft ()
+  "AC-15: the composer opens with the thread's last turns and its draft."
+  (let ((limen-message-thread-turns 2) opened)
+    (limen-message-tests--thread-field
+        (lambda (panes table keymap)
+          (setq opened (list panes table keymap))
+          "And beta?")
+      (puthash (limen-message--thread-key "root") "And" limen-message--drafts)
+      (puthash (limen-message--thread-key "other") "Elsewhere" limen-message--drafts)
+      (should (equal (limen-message-read-thread
+                      "root" '((user . "Why alpha?") (agent . "Alpha is fine.")
+                               (user . "And gamma?"))
+                      '(1 . 6))
+                     "And beta?"))
+      (pcase-let ((`(,panes ,_table ,keymap) opened))
+        (should (equal (mapcar (lambda (pane) (plist-get pane :id)) panes)
+                       '(limen-turn-0 limen-turn-1 source input)))
+        (should (equal (mapcar (lambda (pane)
+                                 (limen-message-tests--bare (plist-get pane :text)))
+                               (seq-take panes 2))
+                       '("Alpha is fine." "And gamma?")))
+        (should (eq (limen-message-tests--rule-face (nth 0 panes))
+                    'limen-message-agent-rule))
+        (should (eq (limen-message-tests--rule-face (nth 1 panes))
+                    'limen-message-user-rule))
+        (should (equal (plist-get (nth 2 panes) :bounds) '(1 . 6)))
+        (should (equal (plist-get (nth 3 panes) :text) "And"))
+        (should (eq (keymap-lookup keymap "<remap> <cera-cancel>")
+                    #'limen-message-put-away-thread)))
+      (should-not (gethash (limen-message--thread-key "root") limen-message--drafts))
+      (should (equal (gethash (limen-message--thread-key "other") limen-message--drafts)
+                     "Elsewhere")))))
+
+(ert-deftest limen-message-thread-field-opens-under-the-current-line ()
+  (let (source)
+    (limen-message-tests--thread-field
+        (lambda (panes &rest _)
+          (setq source (seq-find (lambda (pane) (eq (plist-get pane :id) 'source))
+                                 panes))
+          "")
+      (goto-char (point-min))
+      (forward-line 1)
+      (limen-message-read-thread "root" nil)
+      (should (equal (plist-get source :bounds) '(7 . 11))))))
+
+(ert-deftest limen-message-thread-field-keeps-what-was-written-when-put-away ()
+  "Cancelling the composer keeps its text as the thread's draft and quits."
+  (limen-message-tests--thread-field
+      (lambda (&rest _)
+        (cl-letf (((symbol-function 'cera-input-text) (lambda () "Half a reply"))
+                  ((symbol-function 'cera-cancel) (lambda () (signal 'quit nil))))
+          (call-interactively #'limen-message-put-away-thread)))
+    (should (eq (condition-case nil (limen-message-read-thread "root" nil)
+                  (quit 'quit))
+                'quit))
+    (should (equal (gethash (limen-message--thread-key "root") limen-message--drafts)
+                   "Half a reply"))))
+
 (provide 'limen-message-tests)
 ;;; limen-message-tests.el ends here

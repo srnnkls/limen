@@ -29,6 +29,7 @@
 (require 'subr-x)
 (require 'limen)
 (require 'limen-hooks)
+(require 'limen-message)
 (require 'limen-provider)
 (require 'limen-transcript)
 
@@ -88,11 +89,16 @@
 (declare-function scholia-db-annotation-set-agent "ext:scholia-db"
                   (annotation agent session-id &optional prompt-id))
 (declare-function scholia-db-annotation-add-send "ext:scholia-db" (annotation send))
+(declare-function scholia-db-annotation-beg "ext:scholia-db" (annotation))
+(declare-function scholia-db-annotation-end "ext:scholia-db" (annotation))
+(declare-function scholia-view-hide-thread "ext:scholia-view" (file root-id))
+(declare-function scholia-view-show-thread "ext:scholia-view" (file root-id))
 (defvar herdr-agent-event-functions)
 (defvar herdr-socket-path)
 (defvar scholia-session-switch-hook)
 (defvar scholia-thread-status-function)
 (defvar scholia-review-send-function)
+(defvar scholia-thread-reply-function)
 (defvar limen-review-mode)
 
 (defgroup limen-review nil
@@ -885,6 +891,16 @@ is unsent.")
   (mapc #'limen-review--drain
         (delete-dups (mapcar #'limen-review-queued-agent queued))))
 
+(defun limen-review--thread (session file root)
+  "Return the turns of thread ROOT on FILE in SESSION's store, root first.
+Signal `limen-invalid-arguments' when there is no such thread."
+  (or (seq-find (lambda (thread)
+                  (equal (scholia-db-annotation-id (car thread)) root))
+                (limen-review-threads
+                 (limen-review--stored-turns (scholia-session-file session) file)))
+      (signal 'limen-invalid-arguments
+              (list (format "Unknown thread %s" root)))))
+
 (defun limen-review-accept (session file root text)
   "Write TEXT as the user's turn of thread ROOT on FILE in SESSION, queued.
 ROOT is the thread root's id, and the turn answers the thread's last
@@ -894,12 +910,7 @@ transaction, and the turn is typed once the agent takes it (FR-7); a
 thread without an agent stores the turn alone.  Return the turn as
 stored."
   (let* ((session-file (scholia-session-file session))
-         (thread (or (seq-find (lambda (thread)
-                                 (equal (scholia-db-annotation-id (car thread)) root))
-                               (limen-review-threads
-                                (limen-review--stored-turns session-file file)))
-                     (signal 'limen-invalid-arguments
-                             (list (format "Unknown thread %s" root)))))
+         (thread (limen-review--thread session file root))
          (reply (scholia-db-make-annotation
                  (scholia-db-make-id) text nil nil nil nil nil
                  (scholia-db-annotation-id (car (last thread)))))
@@ -1543,11 +1554,29 @@ the pane's agent's open threads (FR-11, AD-6)."
   (ignore session root)
   (error "Not implemented"))
 
-(defun limen-review-reply (session root)
-  "Open the thread composer for thread ROOT of SESSION.
-This is the value of `scholia-thread-reply-function'."
-  (ignore session root)
-  (error "Not implemented"))
+(defun limen-review-reply (session file root)
+  "Open the thread composer for the thread ROOT heads on FILE in SESSION.
+This is the value of `scholia-thread-reply-function': ROOT is the root
+annotation, and the field opens under its range in the current buffer.
+The thread's pane is hidden while the composer is open; what is written
+goes through `limen-review-accept', and the thread is drawn again as the
+store then holds it (FR-17, AD-12)."
+  (let* ((id (scholia-db-annotation-id root))
+         (turns (mapcar (lambda (turn)
+                          (cons (if (limen-review--agent-turn-p turn) 'agent 'user)
+                                (scholia-db-annotation-text turn)))
+                        (limen-review--thread session file id)))
+         (beg (scholia-db-annotation-beg root))
+         (end (scholia-db-annotation-end root))
+         (bounds (and (integerp beg) (integerp end)
+                      (<= (point-min) beg end (point-max))
+                      (cons beg end))))
+    (scholia-view-hide-thread file id)
+    (unwind-protect
+        (let ((text (limen-message-read-thread id turns bounds)))
+          (unless (string-blank-p text)
+            (limen-review-accept session file id text)))
+      (scholia-view-show-thread file id))))
 
 (defun limen-review--redraw (session file)
   "Reload SESSION's threads on FILE in every buffer visiting FILE (FR-19)."
@@ -1564,7 +1593,8 @@ This is the value of `scholia-thread-reply-function'."
                          :function #'limen-review--on-event)
   (add-hook 'scholia-session-switch-hook #'limen-review--rebuild-current)
   (setq scholia-thread-status-function #'limen-review-thread-status
-        scholia-review-send-function #'limen-review-send)
+        scholia-review-send-function #'limen-review-send
+        scholia-thread-reply-function #'limen-review-reply)
   (limen-review--rebuild-all)
   (limen-review--seed-agents))
 
@@ -1583,6 +1613,9 @@ This is the value of `scholia-thread-reply-function'."
   (dolist (scan (hash-table-values limen-review--scans))
     (when (process-live-p (limen-review-scan-process scan))
       (delete-process (limen-review-scan-process scan))))
+  (when (and (boundp 'scholia-thread-reply-function)
+             (eq scholia-thread-reply-function #'limen-review-reply))
+    (setq scholia-thread-reply-function nil))
   (dolist (table (list limen-review--agents limen-review--panes
                        limen-review--receivers limen-review--fallbacks
                        limen-review--queue limen-review--busy
@@ -1598,11 +1631,12 @@ This is the value of `scholia-thread-reply-function'."
 Enabling subscribes the session, prompt and stop hook events, which asks
 once per provider where they are missing after the current command,
 follows herdr's agent events, asks every known herdr server for its
-agents, gives scholia each turn's status, takes over what a bound
-session sends and queues every turn queued in a session for typing,
-again on each session switch.  Disabling removes the events nothing
-else still needs, takes the status and the sending back and forgets the
-agents, their receiver sessions and the queue."
+agents, gives scholia each turn's status and the thread composer, takes
+over what a bound session sends and queues every turn queued in a
+session for typing, again on each session switch.  Disabling removes
+the events nothing else still needs, takes the status, the composer and
+the sending back and forgets the agents, their receiver sessions and the
+queue."
   :global t
   :group 'limen-review
   (if limen-review-mode
