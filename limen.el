@@ -154,6 +154,11 @@ terminal id it runs in."
 (defvar limen-session-close-hook nil
   "Hook run with a session immediately before its resources are released.")
 
+(defvar limen-calling-agent-functions nil
+  "Functions naming the herdr agent of a pane from a cache.
+Each is called with the server key and the terminal id of a calling
+pane and returns the agent's herdr name, or nil when it holds none.")
+
 (defvar limen--buffers (make-hash-table :test #'eq)
   "File buffers opened for each opaque owner.")
 
@@ -296,22 +301,29 @@ The terminal CALLER names wins over the location of its Limen session."
 (defun limen-request-calling-agent (request)
   "Return the `limen-calling-agent' behind REQUEST's caller, or nil.
 Nil means the call acts as the user: it names no pane, the pane runs no
-herdr agent, or herdr.el is not installed.  The agent is resolved with
-one synchronous `herdr-agent-get', which only the call path may make."
+herdr agent, or herdr.el is not installed.  The agent is named by
+`limen-calling-agent-functions' or else resolved with one synchronous
+`herdr-agent-get', which only the call path may make."
   (when-let* ((caller (limen-request-caller request))
-              (location (limen--caller-location caller))
-              ((progn (require 'herdr nil t) (fboundp 'herdr-agent-get))))
-    (pcase-let* ((`(,server . ,pane) location)
-                 (entry (condition-case condition
-                            (let ((herdr-socket-path server))
-                              (herdr-agent-get pane))
-                          (herdr-error
-                           (signal 'limen-operation-failed
-                                   (list (format "Cannot resolve the calling agent: %s"
-                                                 (error-message-string condition))))))))
-      (when (alist-get 'agent entry)
-        (limen--make-calling-agent
-         :name (alist-get 'name entry) :server server :pane pane)))))
+              (location (limen--caller-location caller)))
+    (pcase-let* ((`(,server . ,pane) location))
+      (when-let* ((name (or (run-hook-with-args-until-success
+                             'limen-calling-agent-functions server pane)
+                            (limen--herdr-agent-name server pane))))
+        (limen--make-calling-agent :name name :server server :pane pane)))))
+
+(defun limen--herdr-agent-name (server pane)
+  "Return the name of the herdr agent PANE on SERVER runs, or nil.
+Nil also comes back when herdr.el is not installed."
+  (when (progn (require 'herdr nil t) (fboundp 'herdr-agent-get))
+    (let ((entry (condition-case condition
+                     (let ((herdr-socket-path server))
+                       (herdr-agent-get pane))
+                   (herdr-error
+                    (signal 'limen-operation-failed
+                            (list (format "Cannot resolve the calling agent: %s"
+                                          (error-message-string condition))))))))
+      (and (alist-get 'agent entry) (alist-get 'name entry)))))
 
 (defun limen-request-resolve (request value)
   "Resolve REQUEST with VALUE when its session generation is still current."

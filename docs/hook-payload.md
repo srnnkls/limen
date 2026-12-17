@@ -78,6 +78,7 @@ The built-in subscriptions:
 | `review` | `limen-hooks-mode` with `limen-hooks-review-edits` | `PostToolUse` matching every harness's edit tools |
 | `inbox` | `limen-inbox-mode` | `PreToolUse` and `PostToolUse` matching the question tools, `Stop`, `SessionEnd` |
 | `herd` | `limen-herd-mode` | `Stop`, `SessionEnd` |
+| `review-threads` | `limen-review-mode` | `SessionStart`, `UserPromptSubmit`, `Stop` |
 | `model` | `limen-model-mode` | `limen-model-provider-events` |
 | `context window` | `limen-usage-mode` | `limen-usage-provider-events` |
 | `memex` | `limen-memex-live-mode` | `limen-memex-live-events` |

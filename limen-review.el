@@ -26,7 +26,16 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'subr-x)
 (require 'limen)
+(require 'limen-hooks)
+(require 'limen-transcript)
+
+(declare-function herdr-agent-list-async "ext:herdr-agent"
+                  (callback &optional errback server-key))
+(declare-function herdr-server-key "ext:herdr-core" ())
+(defvar herdr-agent-event-functions)
+(defvar limen-review-mode)
 
 (defgroup limen-review nil
   "Review threads with agents."
@@ -127,8 +136,17 @@ transcript's size and modification time when the last scan began."
 (defvar limen-review--agents (make-hash-table :test #'equal)
   "Agent cache keyed by herdr agent name, each a `limen-review-agent'.")
 
+(defvar limen-review--panes (make-hash-table :test #'equal)
+  "Agent name index from (SERVER . PANE) to the herdr agent name it runs.")
+
 (defvar limen-review--receivers (make-hash-table :test #'equal)
-  "Receiver map from (SERVER . PANE) to its latest `limen-review-receiver'.")
+  "Receiver map from (SERVER . PANE) to its latest `limen-review-receiver'.
+Only hook events feed it; `limen-review--fallbacks' answers for the rest.")
+
+(defvar limen-review--fallbacks (make-hash-table :test #'equal)
+  "Receivers herdr reported, from (SERVER . PANE) to (DIRECTORY . RECEIVER).
+DIRECTORY is where the agent runs, from which a missing transcript is
+derived.")
 
 (defvar limen-review--deliveries (make-hash-table :test #'equal)
   "Delivery index from receiver session id to `limen-review-delivery' lists.")
@@ -144,47 +162,162 @@ transcript's size and modification time when the last scan began."
 
 ;;; Agents and receivers
 
+(defconst limen-review--events '(("SessionStart") ("UserPromptSubmit") ("Stop"))
+  "The hook events whose payload names a pane's latest receiver session.")
+
+(defconst limen-review--gone-events '("finished" "removed" "lost")
+  "The herdr events after which a terminal runs no agent.")
+
+(defun limen-review--string (value)
+  "Return VALUE when it is a non-empty string, else nil."
+  (and (stringp value) (not (string-empty-p value)) value))
+
 (defun limen-review-agent-named (name)
   "Return the `limen-review-agent' the cache holds for NAME, or nil."
-  (ignore name)
-  (error "Not implemented"))
+  (gethash name limen-review--agents))
+
+(defun limen-review--cached-agent-name (server pane)
+  "Return the herdr name of the agent PANE on SERVER runs, or nil.
+This is the review feature's member of `limen-calling-agent-functions'."
+  (gethash (cons server pane) limen-review--panes))
+
+(defun limen-review--forget-name (name key)
+  "Drop agent NAME from the cache when it still runs in the pane KEY names."
+  (when-let* ((agent (gethash name limen-review--agents))
+              ((equal (cons (limen-review-agent-server agent)
+                            (limen-review-agent-terminal agent))
+                      key)))
+    (remhash name limen-review--agents)))
+
+(defun limen-review--forget-pane (key)
+  "Drop the agent and receivers the pane KEY names."
+  (when-let* ((name (gethash key limen-review--panes)))
+    (limen-review--forget-name name key))
+  (dolist (table (list limen-review--panes limen-review--receivers
+                       limen-review--fallbacks))
+    (remhash key table)))
+
+(defun limen-review--note-agent (key name entry)
+  "Index agent NAME, which herdr ENTRY reports, in the pane KEY names."
+  (when-let* ((previous (gethash key limen-review--panes))
+              ((not (equal previous name))))
+    (limen-review--forget-name previous key))
+  (puthash key name limen-review--panes)
+  (puthash name (limen-review--make-agent
+                 :name name :server (car key) :terminal (cdr key)
+                 :status (alist-get 'agent_status entry))
+           limen-review--agents))
+
+(defun limen-review--entry-fallback (entry)
+  "Return the fallback receiver herdr ENTRY's `agent_session' names, or nil.
+It is a cons of the directory the agent runs in and a
+`limen-review-receiver' whose transcript is the one herdr's labels
+name, or nil until `limen-review-receiver' derives it."
+  (let ((session (alist-get 'agent_session entry)))
+    (when-let* (((listp session))
+                (id (limen-review--string (alist-get 'value session)))
+                (provider (limen-review--string (or (alist-get 'agent session)
+                                                    (alist-get 'agent entry)))))
+      (cons (alist-get 'cwd entry)
+            (limen-review--make-receiver
+             :session-id id :provider (intern provider)
+             :transcript (limen-review--string (alist-get 'path session)))))))
+
+(defun limen-review--note-fallback (key entry)
+  "Record the receiver herdr ENTRY names as the pane KEY's fallback.
+A fallback of the same session keeps its transcript unless ENTRY names one."
+  (when-let* ((fallback (limen-review--entry-fallback entry)))
+    (let ((receiver (cdr fallback))
+          (previous (cdr (gethash key limen-review--fallbacks))))
+      (unless (and previous
+                   (equal (limen-review-receiver-session-id previous)
+                          (limen-review-receiver-session-id receiver))
+                   (null (limen-review-receiver-transcript receiver)))
+        (puthash key fallback limen-review--fallbacks)))))
 
 (defun limen-review--on-herdr-event (server-key type entry)
   "Update the agent cache and receiver map from herdr's TYPE event.
 SERVER-KEY names the server and ENTRY the terminal after the event; a
 terminal's `agent_session' seeds the receiver map where no hook event
-did."
-  (ignore server-key type entry)
-  (error "Not implemented"))
+did.  A restarted terminal drops what its hook events recorded."
+  (when-let* ((pane (limen-review--string (alist-get 'terminal_id entry)))
+              (key (cons (limen-server-key server-key) pane)))
+    (if (or (member type limen-review--gone-events)
+            (not (alist-get 'agent entry)))
+        (limen-review--forget-pane key)
+      (when (equal type "restarted")
+        (remhash key limen-review--receivers))
+      (when-let* ((name (limen-review--string (alist-get 'name entry))))
+        (limen-review--note-agent key name entry))
+      (limen-review--note-fallback key entry))))
+
+(defun limen-review--known-servers ()
+  "Return the key of herdr's own server and of every open session's server."
+  (let ((servers (when (fboundp 'herdr-server-key)
+                   (list (limen-server-key (ignore-errors (herdr-server-key)))))))
+    (maphash (lambda (session _)
+               (unless (limen-session-closed-p session)
+                 (push (car (limen-session-location session)) servers)))
+             limen--sessions)
+    (delete-dups (delq nil servers))))
 
 (defun limen-review--seed-agents ()
   "Fill the agent cache with one asynchronous agent list per known server."
-  (error "Not implemented"))
+  (when (fboundp 'herdr-agent-list-async)
+    (dolist (server (limen-review--known-servers))
+      (herdr-agent-list-async
+       (lambda (entries)
+         (when limen-review-mode
+           (dolist (entry entries)
+             (limen-review--on-herdr-event server "snapshot" entry))))
+       #'ignore server))))
 
 (defun limen-review--note-receiver (server pane receiver)
   "Record RECEIVER as the latest receiver session of PANE on SERVER."
-  (ignore server pane receiver)
-  (error "Not implemented"))
+  (puthash (cons server pane) receiver limen-review--receivers))
 
 (defun limen-review--event-receiver (provider payload)
   "Return the `limen-review-receiver' hook event PAYLOAD from PROVIDER names.
 Nil comes back for a payload without a `session_id'."
-  (ignore provider payload)
-  (error "Not implemented"))
+  (when-let* ((id (limen-review--string (alist-get 'session_id payload))))
+    (limen-review--make-receiver
+     :session-id id :provider (intern provider)
+     :transcript (limen-review--string (alist-get 'transcript_path payload)))))
+
+(defun limen-review--fallback-receiver (key)
+  "Return the receiver herdr reported for the pane KEY names, or nil.
+A transcript missing from herdr's report is derived through
+`limen-transcript-file' and kept once found."
+  (when-let* ((fallback (gethash key limen-review--fallbacks)))
+    (pcase-let ((`(,root . ,receiver) fallback))
+      (if (limen-review-receiver-transcript receiver)
+          receiver
+        (let* ((transcript (limen-transcript-file
+                            (limen-review-receiver-provider receiver)
+                            (limen-review-receiver-session-id receiver)
+                            root))
+               (derived (limen-review--make-receiver
+                         :session-id (limen-review-receiver-session-id receiver)
+                         :provider (limen-review-receiver-provider receiver)
+                         :transcript transcript)))
+          (when transcript
+            (puthash key (cons root derived) limen-review--fallbacks))
+          derived)))))
 
 (defun limen-review-receiver (server pane)
   "Return the latest `limen-review-receiver' of PANE on SERVER, or nil.
 A pane only herdr reported on gets a receiver whose transcript
 `limen-transcript-file' derives."
-  (ignore server pane)
-  (error "Not implemented"))
+  (let ((key (cons (limen-server-key server) pane)))
+    (or (gethash key limen-review--receivers)
+        (limen-review--fallback-receiver key))))
 
 (defun limen-review-agent-receiver (agent)
   "Return the current `limen-review-receiver' of calling AGENT, or nil.
 AGENT is a `limen-calling-agent'; nil comes back when no receiver
 session resolves for its pane."
-  (ignore agent)
-  (error "Not implemented"))
+  (limen-review-receiver (limen-calling-agent-server agent)
+                         (limen-calling-agent-pane agent)))
 
 (defun limen-review-resolve-agent (name)
   "Return the `limen-review-agent' herdr agent NAME runs as now, or nil.
@@ -371,14 +504,17 @@ RECEIVER did not open; adding is idempotent per session and prompt."
   (ignore name)
   (error "Not implemented"))
 
-(defun limen-review--on-event (provider payload session context)
+(defun limen-review--on-event (provider payload _session _context)
   "Handle PROVIDER's hook PAYLOAD for the review feature.
-SESSION is the resolved Limen session or nil and CONTEXT the request
-context.  `SessionStart', `UserPromptSubmit' and `Stop' update the
-receiver map; the last two scan and ingest, and a `SessionStart' after
-a compaction, clear or resume returns the open thread lines."
-  (ignore provider payload session context)
-  (error "Not implemented"))
+`SessionStart', `UserPromptSubmit' and `Stop' record the session they
+name as the latest receiver of their pane; other events return at once."
+  (pcase (alist-get 'hook_event_name payload)
+    ((or "SessionStart" "UserPromptSubmit" "Stop")
+     (when-let* ((pane (limen-review--string (alist-get 'pane payload)))
+                 (server (limen-server-key (alist-get 'server payload)))
+                 (receiver (limen-review--event-receiver provider payload)))
+       (limen-review--note-receiver server pane receiver))))
+  nil)
 
 ;;; Views
 
@@ -401,12 +537,35 @@ This is the value of `scholia-thread-reply-function'."
 ;;; Activation
 
 (defun limen-review--enable ()
-  "Install the review feature's scholia functions, events and caches."
-  (error "Not implemented"))
+  "Install the review feature's events and fill its agent cache."
+  (add-hook 'herdr-agent-event-functions #'limen-review--on-herdr-event)
+  (add-hook 'limen-calling-agent-functions #'limen-review--cached-agent-name)
+  (limen-hooks-subscribe "review-threads" :events limen-review--events
+                         :function #'limen-review--on-event)
+  (limen-review--seed-agents))
 
 (defun limen-review--disable ()
   "Remove what `limen-review--enable' installed and clear the caches."
-  (error "Not implemented"))
+  (remove-hook 'herdr-agent-event-functions #'limen-review--on-herdr-event)
+  (remove-hook 'limen-calling-agent-functions #'limen-review--cached-agent-name)
+  (limen-hooks-unsubscribe "review-threads")
+  (dolist (table (list limen-review--agents limen-review--panes
+                       limen-review--receivers limen-review--fallbacks))
+    (clrhash table)))
+
+;;;###autoload
+(define-minor-mode limen-review-mode
+  "Hold review conversations with herdr agents.
+Enabling subscribes the session, prompt and stop hook events, which asks
+once per provider where they are missing after the current command,
+follows herdr's agent events, and asks every known herdr server for its
+agents.  Disabling removes the events nothing else still needs and
+forgets the agents and their receiver sessions."
+  :global t
+  :group 'limen-review
+  (if limen-review-mode
+      (limen-review--enable)
+    (limen-review--disable)))
 
 (provide 'limen-review)
 ;;; limen-review.el ends here
