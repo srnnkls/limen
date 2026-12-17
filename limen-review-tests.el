@@ -576,10 +576,8 @@ writes to session review."
   (mapc #'limen-review--index-add deliveries))
 
 (defun limen-review-tests--await-scans ()
-  "Wait until no transcript scan runs."
-  (while (seq-some (lambda (scan)
-                     (process-live-p (limen-review-scan-process scan)))
-                   (hash-table-values limen-review--scans))
+  "Wait until no transcript scan runs or awaits its sentinel."
+  (while (seq-some #'limen-review-scan-process (hash-table-values limen-review--scans))
     (accept-process-output nil 0.05)))
 
 (defmacro limen-review-tests--marking (marked &rest body)
