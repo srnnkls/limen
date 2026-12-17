@@ -830,5 +830,75 @@ and RELOADS, the (FILE SESSION) of each reload, newest first."
                            #'string<)))
       (should-not (limen-review--open-thread-lines "nobody")))))
 
+(defvar scholia-thread-reply-function)
+(defvar scholia-thread-popup-function)
+(defvar scholia-annotation-authors)
+(defvar scholia-record-authors)
+(defvar scholia-project-root-function)
+
+(defun limen-review-tests--pane-text (pane)
+  "Return the text PANE draws, whether one string or blocks."
+  (let ((text (cera-pane-text pane)))
+    (if (stringp text) text (mapconcat #'car text "\n"))))
+
+(ert-deftest limen-review-composer-writes-the-turn-and-redraws-the-thread ()
+  "AC-15: the reply key opens the composer over the thread's last turns with
+the thread's pane hidden; closing it queues the turn and redraws the thread."
+  (scholia-test-with-session-directory
+    (scholia-test-with-temp-file-buffer buffer "alpha beta\ngamma delta\n"
+      (setq-local scholia-session "review")
+      (setq-local scholia-project-root-function (lambda () nil))
+      (limen-review-tests--typing
+        (let ((scholia-annotation-authors nil)
+              (scholia-record-authors nil)
+              (scholia-thread-status-function nil)
+              (scholia-thread-popup-function nil)
+              (scholia-thread-reply-function #'limen-review-reply)
+              (limen-message--drafts (make-hash-table :test #'equal))
+              (file (buffer-file-name))
+              (session-file (scholia-session-file "review"))
+              opened)
+          (switch-to-buffer buffer)
+          (scholia-mode 1)
+          (goto-char 1)
+          (scholia-annotate "Why alpha?")
+          (scholia-save-annotations)
+          (let* ((chain (car (scholia-buffer-chains)))
+                 (root-id (scholia-db-annotation-id
+                           (plist-get (scholia-chain-thread chain) :root)))
+                 (answer (scholia-db-add-agent-turn
+                          session-file file
+                          (scholia-db-annotation-set-agent
+                           (scholia-db-make-annotation
+                            (scholia-db-make-id) "Alpha is fine." nil nil nil nil nil
+                            root-id)
+                           "reviewer" "s1" "p1"))))
+            (limen-review-tests--bound session-file)
+            (scholia-reload-annotations file)
+            (puthash (limen-message--thread-key root-id) "And" limen-message--drafts)
+            (cl-letf (((symbol-function 'cera-read-stack)
+                       (lambda (panes _table _keymap)
+                         (setq opened (list (scholia-render-note chain)
+                                            (mapcar #'limen-review-tests--pane-text
+                                                    panes)))
+                         "And beta?")))
+              (goto-char 2)
+              (scholia-view-reply))
+            (pcase-let ((`(,note ,texts) opened))
+              (should-not note)
+              (should (string-match-p "Why alpha?" (nth 0 texts)))
+              (should (string-match-p "Alpha is fine." (nth 1 texts)))
+              (should (equal (nth 3 texts) "And")))
+            (let ((turn (car (last (limen-review-tests--thread session-file file)))))
+              (should (equal (scholia-db-annotation-text turn) "And beta?"))
+              (should (equal (scholia-db-annotation-reply-to turn)
+                             (scholia-db-annotation-id answer)))
+              (should (equal (limen-review-tests--state
+                              session-file file (scholia-db-annotation-id turn))
+                             '(queued))))
+            (should (string-match-p "And beta?" (scholia-render-note chain)))
+            (should-not (gethash (limen-message--thread-key root-id)
+                                 limen-message--drafts))))))))
+
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

@@ -143,6 +143,7 @@ glyph is raised to stay centred on its line."
 (defvar cera-session-keymap)
 (defvar cera-session-start-hook)
 (declare-function cera-pane "ext:cera" (&rest properties))
+(declare-function cera-read-stack "ext:cera" (panes table &optional keymap))
 (declare-function cera-update-pane "ext:cera" (id text))
 (declare-function cera-input-text "ext:cera" ())
 (declare-function cera-input-bounds "ext:cera" ())
@@ -1503,6 +1504,12 @@ that answers nothing hands the question to the one behind it."
             (process-send-eof process))
         (error (funcall settle nil))))))
 
+(defun limen-message--keep-draft (key text)
+  "Keep TEXT as the draft under KEY, or drop that draft when TEXT is blank."
+  (if (string-blank-p (or text ""))
+      (remhash key limen-message--drafts)
+    (puthash key text limen-message--drafts)))
+
 (defun limen-message--dismiss ()
   "Put away the field open in this buffer, saving its draft.
 Return non-nil when one was open, which is what makes the key that opens
@@ -1513,13 +1520,83 @@ a field close it again."
               (state (buffer-local-value 'limen-message--active buffer)))
     (with-current-buffer buffer
       (when-let* ((text (cera-input-text)))
-        (if (string-blank-p text)
-            (remhash (limen-message--state-target state) limen-message--drafts)
-          (puthash (limen-message--state-target state) text
-                   limen-message--drafts)))
+        (limen-message--keep-draft (limen-message--state-target state) text))
       (setf (limen-message--state-dismissed state) t)
       (cera-cancel)
       t)))
+
+(defcustom limen-message-thread-turns 3
+  "How many of a thread's last turns its composer shows above the field."
+  :type 'natnum :group 'limen-message)
+
+(defvar limen-message--thread nil
+  "The root id of the thread whose composer is open, or nil.")
+
+(defun limen-message--thread-key (root)
+  "Return the key the draft of a reply to the thread ROOT is kept under."
+  (list 'thread root))
+
+(defun limen-message--turn-panes (turns)
+  "Return read-only panes drawing the last of TURNS, oldest first.
+TURNS are (KIND . TEXT), KIND `user' or `agent', and the rule beside each
+says which.  The last turn is drawn whole, those before it previewed."
+  (let* ((shown (last turns limen-message-thread-turns))
+         (final (1- (length shown))))
+    (seq-map-indexed
+     (lambda (turn index)
+       (let ((text (or (limen-message--rendered (cdr turn)) "")))
+         (cera-pane :id (intern (format "limen-turn-%d" index)) :kind 'readonly
+                    :bracket nil :prefix nil
+                    :text (list (cons (limen-message--callout
+                                       (if (= index final)
+                                           text
+                                         (limen-message--preview text))
+                                       limen-message-text-face nil
+                                       (if (eq (car turn) 'agent)
+                                           'limen-message-agent-rule
+                                         'limen-message-user-rule))
+                                      (if (= index final)
+                                          limen-message-headroom
+                                        limen-message-message-gap))))))
+     shown)))
+
+(defun limen-message-put-away-thread ()
+  "Close the thread composer, keeping what was written as the thread's draft."
+  (interactive)
+  (when limen-message--thread
+    (limen-message--keep-draft (limen-message--thread-key limen-message--thread)
+                               (cera-input-text)))
+  (cera-cancel))
+
+(defvar-keymap limen-message-thread-map
+  :doc "Keys of the thread composer, over the field's own."
+  "<remap> <cera-cancel>" #'limen-message-put-away-thread)
+
+(defun limen-message-read-thread (root turns &optional bounds)
+  "Read a reply to the thread ROOT in a field under its last TURNS.
+ROOT is the thread root's id, and the reply's draft is kept under it:
+the field opens holding the draft, cancelling it keeps what was written
+as the draft, and accepting it drops the draft and returns what was
+written.  TURNS are the thread's turns as (KIND . TEXT), oldest first,
+KIND `user' or `agent'; the last `limen-message-thread-turns' of them
+are drawn above the field.  The field opens under BOUNDS, a (BEGIN .
+END) range of the current buffer, or else under the current line.
+Cancelling signals `quit'."
+  (unless (or (fboundp 'cera-read-stack) (require 'cera nil t))
+    (user-error "The thread composer needs cera"))
+  (let* ((key (limen-message--thread-key root))
+         (panes (append
+                 (limen-message--turn-panes turns)
+                 (list (cera-pane :id 'source :kind 'readonly :connection 'next
+                                  :bounds (or bounds
+                                              (cons (line-beginning-position)
+                                                    (line-end-position))))
+                       (cera-pane :id 'input :kind 'input :connection 'previous
+                                  :text (gethash key limen-message--drafts "")))))
+         (text (let ((limen-message--thread root))
+                 (cera-read-stack panes nil limen-message-thread-map))))
+    (remhash key limen-message--drafts)
+    text))
 
 (defun limen-message--read-field (original target context)
   "Call ORIGINAL for TARGET and CONTEXT with optional read-only panes."
