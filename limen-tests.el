@@ -1616,6 +1616,13 @@
               (let ((add (request "annotations" "add" "src/a.el:3" "Why?")))
                 (should (equal (mapcar #'car (alist-get 'arguments add))
                                '(range text))))
+              (let* ((add (request "annotations" "add" "--agent" "other" "--"
+                                   "src/a.el:3" "- handle nil"))
+                     (arguments (alist-get 'arguments add)))
+                (should (equal (decoded-string (alist-get 'text arguments))
+                               "- handle nil"))
+                (should (equal (decoded-string (alist-get 'agent arguments))
+                               "other")))
               (let ((start (request "review" "start")))
                 (should (equal (alist-get 'operation start) "review.start"))
                 (should (equal (alist-get 'arguments start) nil)))
