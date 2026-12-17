@@ -28,6 +28,7 @@ supports is in [docs/integrations.md](docs/integrations.md).
 - [Live memex transcripts](#live-memex-transcripts)
 - [The message field](#the-message-field)
 - [Completion in the field](#completion-in-the-field)
+- [Review threads](#review-threads)
 - [Pi and Oh My Pi](#pi-and-oh-my-pi)
 - [Extending Limen](#extending-limen)
 - [When something looks wrong](#when-something-looks-wrong)
@@ -65,6 +66,7 @@ Every module is a separate `require`. Load the ones whose features you want:
 | `limen-trail` | nothing further | the buffer trail, once `limen-trail-mode` is on |
 | `limen-mcp` | nothing further | the loopback MCP server for the diff operations |
 | `limen-scholia` | scholia | `annotation.*` operations |
+| `limen-review` | scholia, herdr.el, `rg`; memex.el, cera and lectio optional | review threads; loaded by `limen-scholia` |
 | `limen-herdr` | herdr.el | launch wiring for agents under Herdr, context sends |
 | `limen-herdr-claude` | herdr.el | adopting Claude Code agents |
 | `limen-herdr-transient` | herdr.el | the `limen-herdr-transient` menu |
@@ -185,7 +187,13 @@ command, and `limen` alone prints the index.
 
 `limen skill` generates agent instructions from the live registry: each enabled CLI operation,
 its command line, whether it reads or writes, and what it does. A disabled operation, such as
-`trail.list` while `limen-trail-mode` is off, is left out.
+`trail.list` while `limen-trail-mode` is off, is left out. While `annotation.show` is enabled, the
+instructions add a section on [review threads](#review-threads).
+
+A call made in an hc terminal carries `LIMEN_SESSION`, `HC_TERMINAL_SOCKET` and `HC_TERMINAL_ID`,
+and Emacs names the Herdr agent running in that pane the *calling agent*. A call without them, or
+from a pane no agent runs in, acts as the user. `annotations reply`, `annotations add`,
+`annotations list --mine` and `review start` read it.
 
 `limen eval` evaluates Emacs Lisp, and refuses unless `limen-enable-elisp-eval` is non-nil. It is
 never offered over MCP, and `limen skill` lists it only while it is enabled. The switch guards against accidental use: any process that
@@ -296,6 +304,21 @@ lists the annotations of the sessions visible in the current buffer, or of `--se
 narrowed by `--path` and capped by `--limit`. `limen annotations export --session NAME` renders a
 session through scholia's own formatters, `rustc` by default, or `diff`, `integrate`, `compact` or
 `yaml` with `--format`.
+
+Each listed annotation names its `thread`, the root's id, and its review `status`. Three more
+commands work on threads by id, a thread's root id or any turn's:
+
+| Command | Does |
+| --- | --- |
+| `limen annotations show ID [--since ID]` | print the thread in reference form, the named turn marked; `--since` prints only the turns after the one it names |
+| `limen annotations reply ID TEXT` | answer the thread or turn; from an agent the turn is the agent's |
+| `limen annotations add FILE:LINE[-LINE] TEXT` | root a thread on whole lines of a project file, in `--session`, else the session bound to the calling agent, else the project's; `--agent NAME` names the agent the thread talks to |
+
+`limen annotations list --open` keeps the threads whose last turn is not an agent's, and `--mine`
+those bound or sent to the calling agent. In Emacs, `M-x limen-annotation-add` roots a thread on
+the region's lines or the current line, reading the session and agent with `C-u`, and
+`M-x limen-annotation-reply` answers the turn at point. [Review threads](#review-threads) puts
+these together.
 
 While a session is visible, `limen context` gains an `annotations` section, and a context sent to
 an agent carries a line such as ``annotations: review (3), perf — `limen annotations list` ``, so
@@ -476,7 +499,8 @@ busy or absent, and it exits 0 without output on any failure, so a prompt is nev
 Two events carry context:
 
 - `SessionStart` adds the output of `limen skill`, so the agent learns the commands on every
-  start, `/clear` and compaction.
+  start, `/clear` and compaction. After compaction, `/clear` or a resume, `limen-review-mode`
+  follows it with the agent's open [review threads](#review-threads).
 - `UserPromptSubmit` adds the context block: a `sent from:` line, the extra header lines of other
   modules, a `trace:` line with up to `limen-hooks-recent-limit` trail entries and the lines each
   settled on, the `live:` pointer, and a selected region the message does not quote already, cut
@@ -774,6 +798,105 @@ sent before. Skills are asked for once Emacs is first idle, so the first complet
 `M-x limen-complete-forget` drops the cached files and skills. `limen-complete-sources` maps the
 opening characters to their functions.
 
+## Review threads
+
+A review thread is a scholia thread held as a conversation with one Herdr agent. Each of your
+turns reaches the agent once, typed into its terminal as a reference it can fetch by id, and the
+agent's answers come back into the thread.
+
+```elisp
+(require 'limen-herdr)
+(require 'limen-hooks)
+(require 'limen-scholia)
+(limen-herdr-mode 1)
+(limen-review-mode 1)
+```
+
+It needs scholia, herdr.el and [ripgrep](https://github.com/BurntSushi/ripgrep): `rg` on
+`exec-path`, or `limen-review-rg-program`, searches the agent's transcript to confirm what was
+typed. The transcript popup needs memex.el, the thread composer cera, and lectio renders Markdown
+in both where it is installed. `limen-review-mode` subscribes `SessionStart`, `UserPromptSubmit` and
+`Stop` and asks to install them for a harness that lacks them.
+
+### Review sessions
+
+`M-x limen-review-start` binds a scholia session, the project's by default, to an agent: a running
+one whose harness has Limen's hooks, or a new one it starts. An agent binds itself with
+`limen review start`, or names another with `--agent NAME` or a new one with `--harness KIND`.
+Binding types nothing. The session stores the agent's herdr name, so an agent restarted under the
+same name in another terminal keeps its threads. A root added with `--agent NAME` talks to that
+agent instead of the session's.
+
+From then on every send of the session goes to review: scholia's herdr sends, the dashboard's, and
+`C-c C-a` in the message field, which then carries none of the annotations itself. A send queues
+each user turn not yet queued or typed to the agent and leaves the rest; replying in the thread
+composer queues the new turn at once. A queued turn is typed once the agent is idle or done, or has
+no status, and Limen knows the agent session in its pane, one turn per prompt. A queued turn
+survives a restart of Emacs and is typed once after it.
+
+### The reference form
+
+A turn is typed as references. The first turn of a thread an agent session receives carries the
+thread line, the quoted anchor, a line naming the review session, and the turn as `[ID] text`:
+
+```text
+[thread 1b4e28ba-2fa1-11d2-883f-0016d3cca427] @src/app.py:40-41
+> def load(path):
+>     return json.load(open(path))
+Review session review; `limen annotations show 1b4e28ba-2fa1-11d2-883f-0016d3cca427` prints the thread.
+[1b4e28ba-2fa1-11d2-883f-0016d3cca427] Who closes this file?
+```
+
+Later turns carry the thread line, `in reply to [ID]` when they answer a turn other than the
+thread's last, and `[ID] text`. `[ID] ` and the turn's first non-blank line form its header, which
+the agent's transcript is searched for. The skill tells the agent to quote turns by `[ID]`, fetch a
+thread with `limen annotations show ID` and answer with `limen annotations reply ID TEXT`.
+
+### Turn status
+
+| Status | Glyph | Means |
+| --- | --- | --- |
+| queued | `◷` | waiting to be typed |
+| typing | `✎` | being typed |
+| typed | `✓` | typed, the transcript not searched since |
+| unconfirmed | `?` | the last search missed it, or Emacs stopped while it was typed |
+| delivered | `✓✓` | the transcript holds its header in a user prompt |
+| working | `⋯` | delivered, and the agent is working on that prompt |
+| answered | `↩` | an agent's turn follows it |
+
+The glimpse, `limen annotations show` and the scholia dashboard show these; the glyphs are
+scholia's `scholia-thread-status-glyphs`. The transcript is searched on each prompt and turn end of
+the agent session, and when a glimpse draws after the transcript changed. A header found only in
+tool output, such as the agent's own `annotations show`, does not count.
+
+A typed turn is never typed again on its own. `M-x limen-review-resend` in a thread offers its typed
+and unconfirmed turns; it searches every transcript the turn went to once more and queues it again
+only when none holds it. A turn typed to an agent is read-only in scholia; a correction is a new
+turn.
+
+### Answers
+
+The agent answers with `limen annotations reply ID TEXT`; the turn is the agent's, recorded as
+delivered to its session, so it is never typed back. Without a reply, the agent's final answer to a
+prompt that carried exactly one turn joins that turn's thread. Turns the agent writes, and roots it
+adds with `limen annotations add`, appear in buffers visiting the file without a revert. After
+compaction, `/clear` or a resume, the agent's `SessionStart` context lists the reference line of
+each of its open threads, those whose last turn is not the agent's.
+
+### Views, popup and composer
+
+scholia draws a thread as its glimpse, steps it out with `C-c C-o` to the thread in place and then a
+reading view, and back with `C-c C-b`; its guide describes them. Under `limen-review-mode`:
+
+- Stepping out opens the transcript popup where the reading view cannot slide over the window, and
+  `p` in the reading view trades it for the popup: memex's view of the newest agent session the thread reached, narrowed to the prompts that
+  carried its turns, with the answers and tool calls after each. `]` steps to the older sessions.
+  `limen-review-popup-action` is the `display-buffer` action it is shown with.
+- `C-c C-r`, or `r` in the reading view, opens the thread composer: a message field under the
+  thread's root with its last `limen-message-thread-turns` turns above it, the agent's ruled orange
+  and yours blue. The thread's note is hidden while it is open. Accepting writes the turn and queues
+  it; cancelling keeps what you wrote as the thread's draft for the next time.
+
 ## Pi and Oh My Pi
 
 Pi and Oh My Pi load extensions, not settings-file hooks. Each release carries both of Limen's
@@ -841,6 +964,9 @@ Start at the command line and work outwards:
    terminal.
 7. An attached-only option: the context block and edit review skip agents whose terminal Emacs
    does not show, and the inbox skips agents Emacs holds no session for.
+8. A review turn: one left `queued` waits for an agent herdr knows by the bound name, idle or done,
+   with an agent session Limen has seen in its pane; one left `typed` or `unconfirmed` was not found
+   in the transcript, which needs `rg` on `exec-path`. `M-x limen-review-resend` searches again.
 
 ## Where to look next
 
