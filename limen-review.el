@@ -225,7 +225,7 @@ PROCESS is the scan in flight, or nil, and SIZE and MTIME the
 transcript's size and modification time when the last scan began.
 AGAIN is the `limen-review-receiver' to scan once more after the scan
 in flight, asked for while it ran, and WAITING the functions to call
-once that scan ends."
+once the next scan to start ends."
   process size mtime again waiting)
 
 ;;; Runtime state
@@ -1444,8 +1444,9 @@ RECEIVER is a `limen-review-receiver'.  The scan runs as a subprocess,
 at most one per receiver session: asked for while one runs, it runs
 again once that one ends.  The turns it finds in user prompt records
 are marked delivered (FR-8), the others unconfirmed.  THEN, a function
-of no arguments, is called once the scan ends, or at once when there is
-nothing to scan.  Return the process started, or nil."
+of no arguments, is called once a scan started after this call ends, so
+it never takes the result of a scan already running, or at once when
+there is nothing to scan.  Return the process started, or nil."
   (let* ((id (limen-review-receiver-session-id receiver))
          (deliveries (gethash id limen-review--deliveries))
          (transcript (or (limen-review-receiver-transcript receiver)

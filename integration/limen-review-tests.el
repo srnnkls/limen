@@ -787,6 +787,48 @@ The agent stays busy while that scan runs, so no other thread types meanwhile."
               (should (= (length limen-review-tests--typed) 2)))
           (delete-file transcript))))))
 
+(defun limen-review-tests--slow-rg (directory)
+  "Write into DIRECTORY an rg that searches a snapshot taken as it starts.
+It touches the transcript's name with `.snapped' appended once the
+snapshot is taken, then waits before searching it."
+  (let ((program (expand-file-name "slow-rg" directory)))
+    (with-temp-file program
+      (insert "#!/bin/bash\n"
+              "file=\"${!#}\"\n"
+              "snapshot=\"$file.snapshot\"\n"
+              "cp \"$file\" \"$snapshot\"\n"
+              "touch \"$file.snapped\"\n"
+              "sleep 0.3\n"
+              "rg \"${@:1:$#-1}\" \"$snapshot\"\n"))
+    (set-file-modes program #o755)
+    program))
+
+(ert-deftest limen-review-resend-joining-a-running-scan-waits-for-a-fresh-one ()
+  "AC-8: a record landing during a scan already in flight keeps the resend untyped."
+  (limen-review-tests--with-store file
+    (limen-review-tests--typing
+      (pcase-let* ((session-file (scholia-session-file "review"))
+                   (`(,id ,transcript) (limen-review-tests--resent session-file file))
+                   (limen-review-rg-program
+                    (limen-review-tests--slow-rg (file-name-directory transcript))))
+        (unwind-protect
+            (progn
+              (should (limen-review-scan (limen-review--scan-receiver "s1")))
+              (while (not (file-exists-p (concat transcript ".snapped")))
+                (accept-process-output nil 0.01))
+              (with-temp-file transcript
+                (insert (limen-fixtures-transcript
+                         'claude (format "[%s] And beta?" id) "unrelated")))
+              (limen-review-tests--agent "idle")
+              (limen-review-tests--await-scans)
+              (should (= (length limen-review-tests--typed) 1))
+              (should (equal (limen-review-tests--state session-file file id)
+                             '(delivered dropped))))
+          (dolist (path (list transcript (concat transcript ".snapped")
+                              (concat transcript ".snapshot")))
+            (when (file-exists-p path)
+              (delete-file path))))))))
+
 (ert-deftest limen-review-resend-without-rg-types-at-once ()
   "AC-8: with no rg to scan with, a resend types as soon as the agent takes it."
   (limen-review-tests--with-store file
