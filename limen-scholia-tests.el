@@ -118,6 +118,35 @@
                              (current-buffer) 'point '(1 . 1)))))))
       (delete-directory root t))))
 
+(defvar scholia-review-send-function)
+
+(ert-deftest limen-scholia-composer-payload-hands-a-bound-session-to-review ()
+  "A bound session's selection goes to the review send, the message carries none."
+  (with-temp-buffer
+    (let* ((entries '((nil (:line 3 :annotated-text "It fails." :text "Why?"))))
+           (bound "reviewer")
+           (delivered nil)
+           (scholia-review-send-function
+            (lambda (session entries) (push (cons session entries) delivered))))
+      (limen-scholia-tests--with-quoting
+        (cl-letf (((symbol-function 'limen--project-root) (lambda (_) default-directory))
+                  ((symbol-function 'herdr-message--conversation-p) #'ignore)
+                  ((symbol-function 'scholia-session-name) (lambda () "notes"))
+                  ((symbol-function 'scholia-session-file)
+                   (lambda (&optional name) (concat "/sessions/" name)))
+                  ((symbol-function 'scholia-db-session-review-agent)
+                   (lambda (file) (and (equal file "/sessions/notes") bound)))
+                  ((symbol-function 'scholia-herdr-annotations)
+                   (lambda (&rest _) entries)))
+          (should-not (limen-scholia-composer-payload (current-buffer) 'point '(1 . 1)))
+          (should (equal delivered (list (cons "notes" entries))))
+          (setq bound nil delivered nil)
+          (should (equal (limen-scholia-composer-payload (current-buffer) 'point '(1 . 1))
+                         "<It fails.|nil|nil>\n\nWhy?"))
+          (should-not delivered)
+          (setq bound "reviewer" scholia-review-send-function nil)
+          (should (limen-scholia-composer-payload (current-buffer) 'point '(1 . 1))))))))
+
 (ert-deftest limen-scholia-composer-payload-quotes-the-agents-conversation ()
   "Text marked in the agent's own conversation is quoted as what was said."
   (with-temp-buffer
