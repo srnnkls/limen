@@ -944,6 +944,22 @@ and RELOADS, the (FILE SESSION) of each reload, newest first."
                              (limen-review-tests--agent-turns session-file file))
                      '("Because."))))))
 
+(ert-deftest limen-review-a-user-reply-in-a-bound-thread-goes-to-its-agent ()
+  "FR-7, AD-13: `annotations reply' without a calling agent queues the turn."
+  (limen-review-tests--reviewing
+    (let* ((limen-review-mode t)
+           (result (limen-scholia--reply-operation
+                    `((id . ,id) (text . "And gamma?"))
+                    (limen-make-request :interface 'emacs
+                                        :project-root (file-name-directory file))))
+           (turn (alist-get 'id result)))
+      (should (equal (limen-review-tests--state session-file file turn) '(queued)))
+      (limen-review-tests--agent "working")
+      (limen-review-tests--agent "idle")
+      (should (= (length limen-review-tests--typed) 2))
+      (should (string-match-p (regexp-quote (format "[%s] And gamma?" turn))
+                              (limen-review-tests--text (car limen-review-tests--typed)))))))
+
 (ert-deftest limen-review-prompts-of-two-threads-or-mid-turn-ingest-nothing ()
   "AC-9."
   (limen-review-tests--reviewing
