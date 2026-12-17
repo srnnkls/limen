@@ -900,5 +900,112 @@ the thread's pane hidden; closing it queues the turn and redraws the thread."
             (should-not (gethash (limen-message--thread-key root-id)
                                  limen-message--drafts))))))))
 
+(require 'memex-view nil t)
+
+(defun limen-review-tests--memex-records (session path &rest specs)
+  "Return memex records of SESSION at PATH, one per SPEC.
+Each spec is (DOC-ID ROLE TEXT . FIELDS), FIELDS more record fields."
+  (mapcar (pcase-lambda (`(,doc-id ,role ,text . ,fields))
+            (append `((doc_id . ,doc-id) (ts . ,(+ 1787671116000 doc-id))
+                      (source . "claude") (session_id . ,session)
+                      (role . ,role) (text . ,text) (source_path . ,path))
+                    fields))
+          specs))
+
+(defun limen-review-tests--rendered-doc-ids (buffer)
+  "Return the `doc_id' of every record memex BUFFER renders, in order."
+  (with-current-buffer buffer
+    (let ((position (point-min))
+          ids)
+      (while (< position (point-max))
+        (when-let* ((record (get-text-property position 'memex-record))
+                    (id (alist-get 'doc_id record)))
+          (unless (memql id ids)
+            (push id ids)))
+        (setq position (next-single-property-change position 'memex-record
+                                                    nil (point-max))))
+      (nreverse ids))))
+
+(ert-deftest limen-review-popup-narrows-the-newest-transcript-to-the-thread ()
+  "AC-14: the popup shows the newer receiver's transcript narrowed to the
+thread's prompts with their tool calls, beside the untouched full one;
+widening shows all, and the step key goes to the older receiver."
+  (skip-unless (featurep 'memex-view))
+  (limen-review-tests--with-store file
+    (let* ((session-file (scholia-session-file "review"))
+           (root (scholia-db-add-root session-file file 1 2 "Why alpha?"))
+           (root-id (scholia-db-annotation-id root))
+           (now "2026-12-17T12:00:00+0100")
+           (sent (lambda (session transcript)
+                   (append (scholia-db-make-send :kind 'agent :agent "reviewer"
+                                                 :session-id session
+                                                 :transcript transcript)
+                           (list :queued now :typing now :typed now :delivered now))))
+           (reply (progn
+                    (scholia-db-add-send-batch session-file (list root-id)
+                                               (funcall sent "s-old" "/t/old.jsonl"))
+                    (limen-review-tests--reply session-file file root "And beta?"
+                                               (funcall sent "s-new" "/t/new.jsonl"))))
+           (header (format "[thread %s] @code.el:1-2\n[%s] And beta?"
+                           root-id (scholia-db-annotation-id reply)))
+           (transcripts
+            `(("s-new" "/t/new.jsonl"
+               ,@(limen-review-tests--memex-records
+                  "s-new" "/t/new.jsonl"
+                  '(1 "user" "Unrelated before")
+                  '(2 "assistant" "Before, done.")
+                  `(3 "user" ,header)
+                  '(4 "tool_use" "rg beta" (tool_name . "Bash")
+                      (event_id . "toolu_beta"))
+                  '(5 "tool_result" "beta found" (tool_name . "Bash")
+                      (parent_tool_use_id . "toolu_beta"))
+                  '(6 "assistant" "Beta is fine.")
+                  '(7 "user" "Unrelated after")
+                  '(8 "assistant" "After, done.")))
+              ("s-old" "/t/old.jsonl"
+               ,@(limen-review-tests--memex-records
+                  "s-old" "/t/old.jsonl"
+                  `(11 "user" ,(format "[thread %s] @code.el:1-2\n> alpha\n[%s] Why alpha?"
+                                       root-id root-id))
+                  '(12 "assistant" "Alpha is fine.")))))
+           (limen-review-popup-action '(display-buffer-same-window)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'memex-api-sessions)
+                     (lambda (callback &rest keys)
+                       (funcall callback
+                                (when-let* ((entry (assoc (plist-get keys :session-id)
+                                                          transcripts)))
+                                  `(((session_id . ,(car entry))
+                                     (source_path . ,(cadr entry))))))))
+                    ((symbol-function 'memex-api-session)
+                     (lambda (id _path callback &rest _)
+                       (funcall callback `((records . ,(cddr (assoc id transcripts)))
+                                           (cwd)))
+                       nil)))
+            (save-window-excursion
+              (memex-view-session "s-new" "/t/new.jsonl")
+              (let* ((full (memex-view-session-buffer "s-new" "/t/new.jsonl"))
+                     (shown (with-current-buffer full (buffer-string))))
+                (limen-review-popup "review" file root)
+                (let ((narrowed (memex-view-session-filtered-buffer "s-new" "/t/new.jsonl")))
+                  (should (buffer-live-p narrowed))
+                  (should (eq (window-buffer) narrowed))
+                  (should (equal (limen-review-tests--rendered-doc-ids narrowed)
+                                 '(3 4 6)))
+                  (should (equal (with-current-buffer full (buffer-string)) shown))
+                  (with-current-buffer narrowed
+                    (memex-view-widen))
+                  (should (equal (limen-review-tests--rendered-doc-ids narrowed)
+                                 '(1 2 3 4 6 7 8)))
+                  (with-current-buffer narrowed
+                    (limen-memex-popup-next))
+                  (let ((older (memex-view-session-filtered-buffer "s-old" "/t/old.jsonl")))
+                    (should (eq (window-buffer) older))
+                    (should (equal (limen-review-tests--rendered-doc-ids older)
+                                   '(11 12))))))))
+        (dolist (buffer (buffer-list))
+          (when (eq (buffer-local-value 'major-mode buffer) 'memex-session-mode)
+            (kill-buffer buffer)))))))
+
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

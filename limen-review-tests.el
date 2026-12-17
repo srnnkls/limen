@@ -843,5 +843,85 @@ READER stands in for `limen-message-read-thread'."
       (should-not (assq 'accept calls))
       (should (equal (car calls) '(show "/src/code.el" "root"))))))
 
+;;; Popup
+
+(defvar scholia-thread-popup-function)
+
+(defconst limen-review-tests--popup-thread
+  '((:id "root" :text "Why alpha?\nMore"
+         :sends ((:send-id "q1" :queued "q" :session-id "s1" :transcript "/t/s1.jsonl")))
+    (:id "a1" :author-kind agent :text "Alpha is fine."
+         :sends ((:send-id "d1" :queued "q" :session-id "s1" :transcript "/t/s1.jsonl")))
+    (:id "b2" :text "And beta?"
+         :sends ((:send-id "q2" :queued "q" :session-id "s1")
+                 (:send-id "q3" :queued "q" :session-id "s2" :transcript "/t/s2.jsonl")
+                 (:send-id "q4" :queued "q"))))
+  "A thread typed to receiver s1 and then s2, its root and a reply user turns.")
+
+(defmacro limen-review-tests--with-popup-plists (&rest body)
+  "Run BODY with turns and sends read as plists, transcripts and texts too."
+  (declare (indent 0) (debug (body)))
+  `(limen-review-tests--with-plists
+     (cl-letf (((symbol-function 'scholia-db-send-transcript)
+                (lambda (send) (plist-get send :transcript)))
+               ((symbol-function 'scholia-db-annotation-text)
+                (lambda (turn) (plist-get turn :text))))
+       ,@body)))
+
+(ert-deftest limen-review-popup-receivers-are-the-thread-s-sessions-newest-first ()
+  "A receiver's transcript comes from its latest send naming one."
+  (limen-review-tests--with-popup-plists
+    (should (equal (mapcar (lambda (receiver)
+                             (cons (limen-review-receiver-session-id receiver)
+                                   (limen-review-receiver-transcript receiver)))
+                           (limen-review-popup-receivers
+                            limen-review-tests--popup-thread))
+                   '(("s2" . "/t/s2.jsonl") ("s1" . "/t/s1.jsonl"))))
+    (should-not (limen-review-popup-receivers '((:id "root" :sends ((:at "x"))))))))
+
+(ert-deftest limen-review-popup-narrows-the-receivers-transcripts-to-the-thread ()
+  "AC-14: the popup shows the newest receiver first, narrowed to the user turns."
+  (let ((limen-review-popup-action '(display-buffer-in-side-window))
+        calls)
+    (limen-review-tests--with-popup-plists
+      (cl-letf (((symbol-function 'limen-review--thread)
+                 (lambda (session file root)
+                   (push (list 'thread session file root) calls)
+                   limen-review-tests--popup-thread))
+                ((symbol-function 'limen-memex-thread-popup)
+                 (lambda (&rest arguments) (push (cons 'popup arguments) calls))))
+        (limen-review-popup "review" "/src/code.el" '(:id "root"))
+        (should (equal (reverse calls)
+                       '((thread "review" "/src/code.el" "root")
+                         (popup (("s2" . "/t/s2.jsonl") ("s1" . "/t/s1.jsonl"))
+                                ("[root] Why alpha?" "[b2] And beta?")
+                                (display-buffer-in-side-window)))))))))
+
+(ert-deftest limen-review-popup-refuses-a-thread-no-session-received ()
+  (limen-review-tests--with-popup-plists
+    (cl-letf (((symbol-function 'limen-review--thread)
+               (lambda (&rest _) '((:id "root" :text "Why?" :sends ((:send-id "q" :queued "q"))))))
+              ((symbol-function 'limen-memex-thread-popup)
+               (lambda (&rest _) (error "No popup expected"))))
+      (should-error (limen-review-popup "review" "/src/code.el" '(:id "root"))
+                    :type 'user-error))))
+
+(ert-deftest limen-review-mode-sets-the-thread-popup-function ()
+  (let ((limen-hooks--subscriptions nil)
+        (limen-hooks-event-functions nil)
+        (herdr-agent-event-functions nil)
+        (scholia-thread-popup-function nil))
+    (limen-review-tests--with-state
+      (cl-letf (((symbol-function 'limen-hooks-request-install) #'ignore)
+                ((symbol-function 'limen-hooks--remove-groups) #'ignore)
+                ((symbol-function 'herdr-agent-list-async) #'ignore))
+        (unwind-protect
+            (progn
+              (limen-review-mode 1)
+              (should (eq scholia-thread-popup-function #'limen-review-popup))
+              (limen-review-mode -1)
+              (should-not scholia-thread-popup-function))
+          (limen-review-mode -1))))))
+
 (provide 'limen-review-tests)
 ;;; limen-review-tests.el ends here

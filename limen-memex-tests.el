@@ -170,5 +170,111 @@ buffers it is asked to redraw in REFRESHED, and timers fire at once."
                          nil))
                    "selection: memex session s1:2:0-3:0"))))
 
+;;; Thread popup
+
+(defmacro limen-memex-tests--with-entries (&rest body)
+  "Run BODY with memex entries read as (CALL . RESULT) conses of alists."
+  (declare (indent 0) (debug (body)))
+  `(cl-letf (((symbol-function 'memex-entry-call) #'car)
+             ((symbol-function 'memex-entry-kind)
+              (lambda (entry)
+                (let ((call (car entry)))
+                  (cond ((alist-get 'tool_name call) 'tool)
+                        ((equal (alist-get 'role call) "assistant") 'assistant)
+                        ((equal (alist-get 'role call) "user") 'human)
+                        (t 'system))))))
+     ,@body))
+
+(defun limen-memex-tests--entry (role text &optional tool)
+  "Return an entry of ROLE saying TEXT, a call of TOOL when given."
+  (list (append `((role . ,role) (text . ,text))
+                (and tool `((tool_name . ,tool))))))
+
+(ert-deftest limen-memex-thread-filter-keeps-the-thread-s-prompts-and-their-answers ()
+  "A prompt carrying a header opens a run through the answer and its tool calls."
+  (limen-memex-tests--with-entries
+    (let* ((opening (limen-memex-tests--entry
+                     "user" "[thread r1] @code.el:1\n> alpha\n[r1] Why alpha?"))
+           (answer (limen-memex-tests--entry "assistant" "Looking."))
+           (tool (limen-memex-tests--entry "assistant" "[r1] Why alpha?" "Bash"))
+           (other (limen-memex-tests--entry "user" "Something else"))
+           (aside (limen-memex-tests--entry "assistant" "Done."))
+           (later (limen-memex-tests--entry "user" "[thread r1] @code.el:1\n[b2] And beta?"))
+           (closing (limen-memex-tests--entry "assistant" "Beta too.")))
+      (should (equal (funcall (limen-memex-thread-filter '("[r1] Why alpha?" "[b2] And beta?"))
+                              (list answer opening answer tool other aside tool
+                                    later closing))
+                     (list opening answer tool later closing))))))
+
+(defmacro limen-memex-tests--popping (indexed calls &rest body)
+  "Run BODY with memex indexing the sessions INDEXED names, recording CALLS.
+INDEXED maps session ids to the source paths memex holds them under; an
+opened filtered view is a buffer per session, shown by the display
+function the popup hands over."
+  (declare (indent 2) (debug (form symbolp body)))
+  `(let ((views nil))
+     (unwind-protect
+         (cl-letf (((symbol-function 'memex-api-sessions)
+                    (lambda (callback &rest keys)
+                      (push (cons 'sessions (plist-get keys :session-id)) ,calls)
+                      (funcall callback
+                               (mapcar (lambda (path)
+                                         `((session_id . ,(plist-get keys :session-id))
+                                           (source_path . ,path)))
+                                       (cdr (assoc (plist-get keys :session-id)
+                                                   ,indexed))))))
+                   ((symbol-function 'memex-view-session-filtered)
+                    (lambda (id path filter &optional display)
+                      (push (list 'filtered id path (functionp filter)) ,calls)
+                      (let ((buffer (get-buffer-create (format " *limen-memex %s*" id))))
+                        (push buffer views)
+                        (funcall display buffer))))
+                   ((symbol-function 'display-buffer)
+                    (lambda (buffer action)
+                      (push (list 'display (buffer-name buffer) action) ,calls)
+                      (set-window-buffer (selected-window) buffer)
+                      (selected-window))))
+           (save-window-excursion ,@body))
+       (mapc #'kill-buffer views))))
+
+(ert-deftest limen-memex-thread-popup-shows-the-newest-session-and-steps-on ()
+  "AC-14: the newest session shows under the action; the step key goes on."
+  (let (calls)
+    (limen-memex-tests--popping '(("s2" "/memex/s2.jsonl")
+                                  ("s1" "/memex/other.jsonl" "/t/s1.jsonl"))
+        calls
+      (limen-memex-thread-popup '(("s2" . "/t/s2.jsonl") ("s1" . "/t/s1.jsonl"))
+                                '("[r1] Why alpha?")
+                                '(display-buffer-in-side-window))
+      (should (equal (reverse calls)
+                     '((sessions . "s2")
+                       (filtered "s2" "/memex/s2.jsonl" t)
+                       (display " *limen-memex s2*" (display-buffer-in-side-window)))))
+      (should (equal (buffer-name (window-buffer)) " *limen-memex s2*"))
+      (with-current-buffer " *limen-memex s2*"
+        (should limen-memex-popup-mode)
+        (should (eq (keymap-lookup limen-memex-popup-mode-map "]")
+                    #'limen-memex-popup-next))
+        (setq calls nil)
+        (limen-memex-popup-next))
+      (should (equal (reverse calls)
+                     '((sessions . "s1") (filtered "s1" "/t/s1.jsonl" t))))
+      (should (equal (buffer-name (window-buffer)) " *limen-memex s1*"))
+      (with-current-buffer " *limen-memex s1*"
+        (setq calls nil)
+        (limen-memex-popup-next))
+      (should (equal (reverse calls)
+                     '((sessions . "s2") (filtered "s2" "/memex/s2.jsonl" t)))))))
+
+(ert-deftest limen-memex-thread-popup-says-when-memex-lacks-the-session ()
+  (let (calls messages)
+    (limen-memex-tests--popping '(("s1" "/memex/s1.jsonl")) calls
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format &rest arguments)
+                   (push (apply #'format-message format arguments) messages))))
+        (limen-memex-thread-popup '(("s2" . "/t/s2.jsonl")) '("[r1] Why?") nil))
+      (should (equal calls '((sessions . "s2"))))
+      (should (equal messages '("memex has not indexed session s2 yet"))))))
+
 (provide 'limen-memex-tests)
 ;;; limen-memex-tests.el ends here

@@ -29,6 +29,7 @@
 (require 'subr-x)
 (require 'limen)
 (require 'limen-hooks)
+(require 'limen-memex)
 (require 'limen-message)
 (require 'limen-provider)
 (require 'limen-transcript)
@@ -99,6 +100,7 @@
 (defvar scholia-thread-status-function)
 (defvar scholia-review-send-function)
 (defvar scholia-thread-reply-function)
+(defvar scholia-thread-popup-function)
 (defvar limen-review-mode)
 
 (defgroup limen-review nil
@@ -1549,10 +1551,45 @@ the pane's agent's open threads (FR-11, AD-6)."
 
 ;;; Views
 
-(defun limen-review-popup-receivers (session root)
-  "Return the receivers thread ROOT of SESSION reached, newest first."
-  (ignore session root)
-  (error "Not implemented"))
+(defun limen-review-popup-receivers (thread)
+  "Return the receiver sessions THREAD's turns were sent to, newest first.
+THREAD is the thread's turns, the root first.  Each is a
+`limen-review-receiver' whose transcript is the one the latest send to
+its session naming one records; a session sent to later in the thread
+is newer."
+  (let (receivers)
+    (dolist (turn thread)
+      (dolist (send (scholia-db-annotation-sends turn))
+        (when-let* ((id (scholia-db-send-session-id send)))
+          (let ((transcript (or (scholia-db-send-transcript send)
+                                (cdr (assoc id receivers)))))
+            (setq receivers (cons (cons id transcript)
+                                  (assoc-delete-all id receivers)))))))
+    (mapcar (pcase-lambda (`(,id . ,transcript))
+              (limen-review--make-receiver :session-id id :transcript transcript))
+            receivers)))
+
+(defun limen-review-popup (session file root)
+  "Show the transcript popup of the thread ROOT heads on FILE in SESSION.
+This is the value of `scholia-thread-popup-function': ROOT is the root
+annotation.  The newest receiver session's memex transcript shows,
+narrowed to the prompts that carried the thread's turns, under
+`limen-review-popup-action', and a key steps to the older ones (FR-16,
+AD-8)."
+  (let* ((id (scholia-db-annotation-id root))
+         (thread (limen-review--thread session file id))
+         (receivers (or (limen-review-popup-receivers thread)
+                        (user-error "Thread %s reached no agent session yet" id))))
+    (limen-memex-thread-popup
+     (mapcar (lambda (receiver)
+               (cons (limen-review-receiver-session-id receiver)
+                     (limen-review-receiver-transcript receiver)))
+             receivers)
+     (mapcar (lambda (turn)
+               (limen-review--header (scholia-db-annotation-id turn)
+                                     (scholia-db-annotation-text turn)))
+             (seq-remove #'limen-review--agent-turn-p thread))
+     limen-review-popup-action)))
 
 (defun limen-review-reply (session file root)
   "Open the thread composer for the thread ROOT heads on FILE in SESSION.
@@ -1594,7 +1631,8 @@ store then holds it (FR-17, AD-12)."
   (add-hook 'scholia-session-switch-hook #'limen-review--rebuild-current)
   (setq scholia-thread-status-function #'limen-review-thread-status
         scholia-review-send-function #'limen-review-send
-        scholia-thread-reply-function #'limen-review-reply)
+        scholia-thread-reply-function #'limen-review-reply
+        scholia-thread-popup-function #'limen-review-popup)
   (limen-review--rebuild-all)
   (limen-review--seed-agents))
 
@@ -1616,6 +1654,9 @@ store then holds it (FR-17, AD-12)."
   (when (and (boundp 'scholia-thread-reply-function)
              (eq scholia-thread-reply-function #'limen-review-reply))
     (setq scholia-thread-reply-function nil))
+  (when (and (boundp 'scholia-thread-popup-function)
+             (eq scholia-thread-popup-function #'limen-review-popup))
+    (setq scholia-thread-popup-function nil))
   (dolist (table (list limen-review--agents limen-review--panes
                        limen-review--receivers limen-review--fallbacks
                        limen-review--queue limen-review--busy
@@ -1631,12 +1672,12 @@ store then holds it (FR-17, AD-12)."
 Enabling subscribes the session, prompt and stop hook events, which asks
 once per provider where they are missing after the current command,
 follows herdr's agent events, asks every known herdr server for its
-agents, gives scholia each turn's status and the thread composer, takes
-over what a bound session sends and queues every turn queued in a
-session for typing, again on each session switch.  Disabling removes
-the events nothing else still needs, takes the status, the composer and
-the sending back and forgets the agents, their receiver sessions and the
-queue."
+agents, gives scholia each turn's status, the thread composer and the
+transcript popup, takes over what a bound session sends and queues
+every turn queued in a session for typing, again on each session
+switch.  Disabling removes the events nothing else still needs, takes
+the status, the composer, the popup and the sending back and forgets
+the agents, their receiver sessions and the queue."
   :global t
   :group 'limen-review
   (if limen-review-mode
