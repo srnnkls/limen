@@ -62,9 +62,17 @@
 (declare-function scholia-db-send-typed "ext:scholia-db" (send))
 (declare-function scholia-db-send-delivered "ext:scholia-db" (send))
 (declare-function scholia-db-send-session-id "ext:scholia-db" (send))
+(declare-function scholia-db-send-id "ext:scholia-db" (send))
+(declare-function scholia-db-send-agent "ext:scholia-db" (send))
+(declare-function scholia-db-add-send-batch "ext:scholia-db" (session-file ids send))
+(declare-function scholia-db-add-reply-with-send "ext:scholia-db"
+                  (session-file file reply send))
+(declare-function scholia-export-turn-payload "ext:scholia-export"
+                  (file thread turn &optional introduce))
 (declare-function scholia-thread-walk "ext:scholia-thread" (annotations function))
 (defvar herdr-agent-event-functions)
 (defvar scholia-thread-status-function)
+(defvar scholia-review-send-function)
 (defvar limen-review-mode)
 
 (defgroup limen-review nil
@@ -623,27 +631,107 @@ only `\"', `\\' and control characters escaped as JSON escapes them."
   (ignore turn-id text)
   (error "Not implemented"))
 
-(defun limen-review--first-delivery-p (session root receiver)
-  "Return non-nil when no turn of thread ROOT in SESSION reached RECEIVER."
-  (ignore session root receiver)
-  (error "Not implemented"))
+(defun limen-review--first-delivery-p (thread receiver &optional send-id)
+  "Return non-nil when no turn of THREAD was sent to RECEIVER yet.
+THREAD is the thread's turns and RECEIVER a `limen-review-receiver';
+the send SEND-ID, the one being typed, does not count."
+  (let ((id (limen-review-receiver-session-id receiver)))
+    (not (seq-some (lambda (turn)
+                     (seq-some (lambda (send)
+                                 (and (equal (scholia-db-send-session-id send) id)
+                                      (not (equal (scholia-db-send-id send) send-id))))
+                               (scholia-db-annotation-sends turn)))
+                   thread))))
 
-(defun limen-review-payload (session root turn receiver)
-  "Return the text typing TURN of thread ROOT in SESSION to RECEIVER sends.
-The thread reference line, the replied-to id when it is not the
-thread's last turn, and TURN as a reference; a first delivery adds the
-quoted anchor and the line naming SESSION and `limen annotations show'."
-  (ignore session root turn receiver)
-  (error "Not implemented"))
+(defun limen-review-payload (session file thread turn receiver &optional send-id)
+  "Return the text typing TURN of THREAD in FILE of SESSION to RECEIVER sends.
+THREAD is the thread's turns, the root first, and RECEIVER a
+`limen-review-receiver'.  The text holds the thread reference line, the
+replied-to id when it is not the thread's last turn, and TURN as a
+reference; when no send of THREAD but SEND-ID reached RECEIVER, it adds
+the quoted anchor and the line naming SESSION and `limen annotations
+show'."
+  (scholia-export-turn-payload
+   file thread turn
+   (and (limen-review--first-delivery-p thread receiver send-id) session)))
 
 ;;; Queue and typing
 
-(defun limen-review-send (session turns)
-  "Queue TURNS of scholia SESSION to their thread's agent.
-This is the value of `scholia-review-send-function'.  A turn already
-holding a queued send to that agent keeps it."
-  (ignore session turns)
-  (error "Not implemented"))
+(defun limen-review--turn-in (thread id)
+  "Return the turn of THREAD carrying ID, or nil."
+  (seq-find (lambda (turn) (equal (scholia-db-annotation-id turn) id)) thread))
+
+(defun limen-review--stored-turns (session-file file)
+  "Return the turns SESSION-FILE stores for FILE."
+  (when-let* ((record (scholia-db-record session-file file)))
+    (scholia-db-record-annotations record)))
+
+(defun limen-review--queued-send (name)
+  "Return a review send queuing a turn for the herdr agent NAME."
+  (let ((send (scholia-db-make-send :kind 'agent :agent name)))
+    (append send (list :queued (scholia-db-send-at send)))))
+
+(defun limen-review--agent-send (turn name)
+  "Return the review send TURN holds for the herdr agent NAME, or nil."
+  (seq-find (lambda (send)
+              (and (scholia-db-send-review-p send)
+                   (equal (scholia-db-send-agent send) name)))
+            (scholia-db-annotation-sends turn)))
+
+(defun limen-review--queue-turn (session file thread turn binding)
+  "Write a queued send of TURN, of THREAD in FILE, for its thread's agent.
+SESSION is the scholia session and BINDING the agent name it is bound
+to.  TURN is written with its send when SESSION does not store it yet;
+one already holding a review send for that agent keeps it.  Return the
+`limen-review-queued' written, or nil."
+  (let* ((session-file (scholia-session-file session))
+         (root (car thread))
+         (name (limen-review-thread-agent root binding))
+         (id (scholia-db-annotation-id turn))
+         (stored (limen-review--turn-in
+                  (limen-review--stored-turns session-file file) id)))
+    (when (and name (not (and stored (limen-review--agent-send stored name))))
+      (let ((send (limen-review--queued-send name)))
+        (if stored
+            (scholia-db-add-send-batch session-file (list id) send)
+          (scholia-db-add-reply-with-send session-file file turn send))
+        (limen-review--make-queued :session session :file file
+                                   :root (scholia-db-annotation-id root) :turn id
+                                   :send-id (scholia-db-send-id send) :agent name)))))
+
+(defun limen-review--entry-threads (session-file file turns)
+  "Return the threads of FILE's turns in SESSION-FILE with TURNS among them.
+A turn of TURNS the store does not hold yet joins the stored ones."
+  (let* ((stored (limen-review--stored-turns session-file file))
+         (ids (mapcar #'scholia-db-annotation-id stored)))
+    (limen-review-threads
+     (append stored (seq-remove (lambda (turn)
+                                  (member (scholia-db-annotation-id turn) ids))
+                                turns)))))
+
+(defun limen-review-send (session entries)
+  "Queue the turns ENTRIES select of scholia SESSION for their thread's agent.
+This is the value of `scholia-review-send-function': ENTRIES are files
+consed onto the user turns `scholia-thread-select-send' selected.  A
+turn already holding a review send to its agent keeps it, so a turn
+selected twice is queued once (AD-17).  Return the
+`limen-review-queued' turns written."
+  (let ((session-file (scholia-session-file session))
+        (binding (limen-review-binding session))
+        queued)
+    (pcase-dolist (`(,file . ,turns) entries)
+      (when file
+        (let ((threads (limen-review--entry-threads session-file file turns)))
+          (dolist (turn turns)
+            (let ((id (scholia-db-annotation-id turn)))
+              (when-let* (((not (limen-review--agent-turn-p turn)))
+                          (thread (seq-find (lambda (thread)
+                                              (limen-review--turn-in thread id))
+                                            threads))
+                          (written (limen-review--queue-turn
+                                    session file thread turn binding)))
+                (push written queued)))))))
+    (nreverse queued)))
 
 (defun limen-review-accept (session file root text)
   "Write TEXT as a turn of thread ROOT on FILE in SESSION, queued.
@@ -785,7 +873,8 @@ This is the value of `scholia-thread-reply-function'."
   (add-hook 'limen-calling-agent-functions #'limen-review--cached-agent-name)
   (limen-hooks-subscribe "review-threads" :events limen-review--events
                          :function #'limen-review--on-event)
-  (setq scholia-thread-status-function #'limen-review-thread-status)
+  (setq scholia-thread-status-function #'limen-review-thread-status
+        scholia-review-send-function #'limen-review-send)
   (limen-review--seed-agents))
 
 (defun limen-review--disable ()
@@ -796,6 +885,9 @@ This is the value of `scholia-thread-reply-function'."
   (when (and (boundp 'scholia-thread-status-function)
              (eq scholia-thread-status-function #'limen-review-thread-status))
     (setq scholia-thread-status-function nil))
+  (when (and (boundp 'scholia-review-send-function)
+             (eq scholia-review-send-function #'limen-review-send))
+    (setq scholia-review-send-function nil))
   (dolist (table (list limen-review--agents limen-review--panes
                        limen-review--receivers limen-review--fallbacks))
     (clrhash table)))
@@ -806,9 +898,10 @@ This is the value of `scholia-thread-reply-function'."
 Enabling subscribes the session, prompt and stop hook events, which asks
 once per provider where they are missing after the current command,
 follows herdr's agent events, asks every known herdr server for its
-agents, and gives scholia each turn's status.  Disabling removes the
-events nothing else still needs, takes the status back and forgets the
-agents and their receiver sessions."
+agents, gives scholia each turn's status and takes over what a bound
+session sends.  Disabling removes the events nothing else still needs,
+takes the status and the sending back and forgets the agents and their
+receiver sessions."
   :global t
   :group 'limen-review
   (if limen-review-mode

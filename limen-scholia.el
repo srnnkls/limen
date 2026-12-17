@@ -47,6 +47,7 @@
 (declare-function scholia-db-annotation-author-kind "ext:scholia-db" (annotation))
 (declare-function scholia-db-annotation-review-agent "ext:scholia-db" (annotation))
 (declare-function scholia-db-annotation-sends "ext:scholia-db" (annotation))
+(declare-function scholia-db-session-review-agent "ext:scholia-db" (session-file))
 (declare-function scholia-db-send-session-id "ext:scholia-db" (send))
 (declare-function scholia-db-make-id "ext:scholia-db" ())
 (declare-function scholia-db-make-annotation "ext:scholia-db"
@@ -84,6 +85,7 @@
 (defvar scholia-mode)
 (defvar scholia-export-directory)
 (defvar scholia-thread-status-function)
+(defvar scholia-review-send-function)
 
 (defconst limen-scholia-available-p
   (and (require 'scholia-vars nil t)
@@ -643,13 +645,25 @@ named nowhere, and quoted as what was said where CONVERSATION holds."
                          thread)))
      "\n\n")))
 
+(defun limen-scholia--review-session ()
+  "Return the current buffer's session when it sends through review.
+It does when `scholia-review-send-function' is set and the session is
+bound to an agent."
+  (when-let* (((bound-and-true-p scholia-review-send-function))
+              (session (scholia-session-name))
+              ((scholia-db-session-review-agent (scholia-session-file session))))
+    session))
+
 (defun limen-scholia-composer-payload (buffer scope place &optional target)
   "Return BUFFER's annotations SCOPE takes as a message to TARGET carries them.
 PLACE is the region the message was begun over, as a cons of its
 positions, or point consed onto itself.  Each thread is quoted as a
 selection of the text it marks, its notes below, files named relative to
 BUFFER's project; a session's files outside that project are left out.
-Nil comes back where SCOPE takes none."
+A session bound to an agent hands what SCOPE selects to
+`scholia-review-send-function' instead, which types it to the thread's
+agent on its own, and the message carries none of it.  Nil comes back
+where SCOPE takes none."
   (with-current-buffer buffer
     (let* ((root (limen--project-root default-directory))
            (entries (seq-filter
@@ -661,16 +675,19 @@ Nil comes back where SCOPE takes none."
                        (goto-char (car place))
                        (scholia-herdr-annotations scope (car place) (cdr place)))))
            (conversation (and target (herdr-message--conversation-p target))))
-      (when entries
-        (string-join
-         (mapcan (pcase-lambda (`(,file . ,annotations))
-                   (let ((threads (scholia-export--threads annotations)))
-                     (mapcar (lambda (thread)
-                               (limen-scholia--thread-text
-                                thread file root conversation))
-                             (append (car threads) (cdr threads)))))
-                 entries)
-         "\n\n")))))
+      (if-let* ((entries)
+                (session (limen-scholia--review-session)))
+          (ignore (funcall scholia-review-send-function session entries))
+        (when entries
+          (string-join
+           (mapcan (pcase-lambda (`(,file . ,annotations))
+                     (let ((threads (scholia-export--threads annotations)))
+                       (mapcar (lambda (thread)
+                                 (limen-scholia--thread-text
+                                  thread file root conversation))
+                               (append (car threads) (cdr threads)))))
+                   entries)
+           "\n\n"))))))
 
 (limen-register-operation
  "annotation.sessions" #'limen-scholia--sessions-operation
