@@ -1003,8 +1003,10 @@ and a resend's scan before typing once that scan ends."
   "End the typing request of agent NAME, TYPED when herdr took the text.
 The next turn types at once when the agent turned idle or done during
 the request, or after a TYPED turn when herdr reports no status for it;
-otherwise it waits until the agent turns idle or done again, so the
-prompt the request began carries one thread."
+a request that failed while the agent is idle or done frees it for the
+next turn queued or rebuilt, without typing one at once; otherwise it
+waits until the agent turns idle or done again, so the prompt the
+request began carries one thread."
   (let ((agent (limen-review-resolve-agent name)))
     (cond ((eq (gethash name limen-review--busy) 'ready)
            (remhash name limen-review--busy)
@@ -1014,6 +1016,8 @@ prompt the request began carries one thread."
            (remhash name limen-review--busy)
            (when typed
              (limen-review--drain name)))
+          ((and (not typed) (limen-review--ready-p agent))
+           (remhash name limen-review--busy))
           (t (puthash name 'typed limen-review--busy)))))
 
 (defun limen-review--stored-send (thread id send-id)
@@ -1386,7 +1390,8 @@ are drawn again (FR-19)."
   "Mark what the ended scan PROCESS found of DELIVERIES delivered.
 SCAN is RECEIVER's scan state.  rg exits zero with matches and one
 without; any other exit leaves the turns as they were.  The functions
-NOTIFY lists are called next, and a scan asked for meanwhile runs."
+NOTIFY lists are called next, and a scan asked for meanwhile runs; when
+it has nothing to scan, the functions waiting on it are called at once."
   (let ((output (process-buffer process))
         (status (and (eq (process-status process) 'exit)
                      (process-exit-status process))))
@@ -1406,7 +1411,12 @@ NOTIFY lists are called next, and a scan asked for meanwhile runs."
       (funcall function)))
   (when-let* ((again (limen-review-scan-again scan)))
     (setf (limen-review-scan-again scan) nil)
-    (limen-review-scan again)))
+    (unless (limen-review-scan again)
+      (let ((waiting (reverse (limen-review-scan-waiting scan))))
+        (setf (limen-review-scan-waiting scan) nil)
+        (dolist (function waiting)
+          (with-demoted-errors "Review scan follow-up failed: %S"
+            (funcall function)))))))
 
 (defun limen-review--start-scan (scan receiver transcript deliveries)
   "Search TRANSCRIPT for the needles of DELIVERIES and return the process.
