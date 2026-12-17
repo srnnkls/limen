@@ -322,5 +322,146 @@ With AGENT, the turn is that agent's, written from receiver session s1."
                                 (limen-scholia-tests--context root))
                     :type 'limen-invalid-arguments))))
 
+(defmacro limen-scholia-tests--spying (calls &rest body)
+  "Run BODY collecting the reloads and reply notes it makes into CALLS."
+  (declare (indent 1) (debug (symbolp body)))
+  `(let ((reload (symbol-function 'scholia-reload-annotations)))
+     (cl-letf (((symbol-function 'scholia-reload-annotations)
+                (lambda (file &optional session)
+                  (push (list 'reload file session) ,calls)
+                  (funcall reload file session)))
+               ((symbol-function 'limen-review-note-reply)
+                (lambda (session-id) (push (list 'note session-id) ,calls))))
+       ,@body)))
+
+(defun limen-scholia-tests--stored (name file id)
+  "Return the turn ID stored for FILE in session NAME."
+  (seq-find (lambda (turn) (equal (scholia-db-annotation-id turn) id))
+            (scholia-db-record-annotations
+             (scholia-db-record (scholia-session-file name) file))))
+
+(ert-deftest limen-scholia-reply-is-the-calling-agents-delivered-turn ()
+  (limen-scholia-tests--with-project root
+    (let* ((file (limen-scholia-tests--write
+                  (expand-file-name "code.el" root) "alpha\nbeta\n"))
+           (head (scholia-db-add-root (scholia-session-file "review") file 1 1
+                                      "Why?"))
+           (thread (scholia-db-annotation-id head))
+           (calls nil))
+      (limen-scholia-tests--spying calls
+        (limen-scholia-tests--as-reviewer
+          (let* ((result (limen-call "annotation.reply"
+                                     `((id . ,thread) (text . "Because."))
+                                     (limen-scholia-tests--agent-context root)))
+                 (turn (limen-scholia-tests--stored "review" file
+                                                    (alist-get 'id result)))
+                 (send (car (scholia-db-annotation-sends turn))))
+            (should (equal (alist-get 'thread result) thread))
+            (should (equal (scholia-db-annotation-reply-to turn) thread))
+            (should (equal (scholia-db-annotation-text turn) "Because."))
+            (should (eq (scholia-db-annotation-author-kind turn) 'agent))
+            (should (equal (scholia-db-annotation-agent turn) "reviewer"))
+            (should (equal (scholia-db-annotation-session-id turn) "s1"))
+            (should (= (length (scholia-db-annotation-sends turn)) 1))
+            (should (eq (limen-review-send-state send) 'delivered))
+            (should (equal (scholia-db-send-session-id send) "s1"))
+            (should (equal (scholia-db-send-agent send) "reviewer"))
+            (should (equal (reverse calls)
+                           `((reload ,file "review") (note "s1"))))))))))
+
+(ert-deftest limen-scholia-reply-without-identity-is-the-users ()
+  (limen-scholia-tests--with-project root
+    (let* ((file (limen-scholia-tests--write
+                  (expand-file-name "code.el" root) "alpha\nbeta\n"))
+           (head (scholia-db-add-root (scholia-session-file "review") file 1 1
+                                      "Why?"))
+           (context (limen-scholia-tests--context root))
+           (calls nil))
+      (limen-scholia-tests--spying calls
+        (let* ((result (limen-call "annotation.reply"
+                                   `((id . ,(scholia-db-annotation-id head))
+                                     (text . "Me too."))
+                                   context))
+               (turn (limen-scholia-tests--stored "review" file
+                                                  (alist-get 'id result))))
+          (should (eq (scholia-db-annotation-author-kind turn) 'user))
+          (should-not (scholia-db-annotation-sends turn))
+          (should (equal calls `((reload ,file "review"))))))
+      (should-error (limen-call "annotation.reply"
+                                '((id . "missing") (text . "x")) context)
+                    :type 'limen-invalid-arguments)
+      (should-error (limen-call "annotation.reply"
+                                `((id . ,(scholia-db-annotation-id head)) (text . " "))
+                                context)
+                    :type 'limen-invalid-arguments))))
+
+(ert-deftest limen-scholia-add-roots-a-thread-in-the-resolved-session ()
+  (limen-scholia-tests--with-project root
+    (let* ((file (limen-scholia-tests--write
+                  (expand-file-name "code.el" root) "alpha\nbeta\ngamma\n"))
+           (agent-context (limen-scholia-tests--agent-context root))
+           (context (limen-scholia-tests--context root))
+           (calls nil))
+      (scholia-db-set-session-value (scholia-session-file "notes") "other" "x")
+      (scholia-db-set-session-value (scholia-session-file "review")
+                                    scholia-db-review-agent-key "reviewer")
+      (limen-scholia-tests--spying calls
+        (limen-scholia-tests--as-reviewer
+          (let* ((result (limen-call "annotation.add"
+                                     '((range . "code.el:2-3") (text . "Join these")
+                                       (agent . "other"))
+                                     agent-context))
+                 (head (limen-scholia-tests--stored "review" file
+                                                    (alist-get 'id result))))
+            (should (equal (alist-get 'session result) "review"))
+            (should (equal (alist-get 'file result) file))
+            (should (= (alist-get 'line result) 2))
+            (should (equal (scholia-db-annotation-annotated-text head) "beta\ngamma"))
+            (should (equal (scholia-db-annotation-text head) "Join these"))
+            (should (equal (scholia-db-annotation-review-agent head) "other"))
+            (should (eq (scholia-db-annotation-author-kind head) 'agent))
+            (should (equal (scholia-db-annotation-agent head) "reviewer"))
+            (should (equal (scholia-db-annotation-session-id head) "s1"))
+            (should (equal calls `((reload ,file "review")))))
+          (should (equal (alist-get 'session
+                                    (limen-call "annotation.add"
+                                                '((range . "code.el:1") (text . "A")
+                                                  (session . "notes"))
+                                                agent-context))
+                         "notes")))
+        (let* ((result (limen-call "annotation.add"
+                                   `((range . ,(concat file ":1")) (text . "Mine"))
+                                   context))
+               (head (limen-scholia-tests--stored (alist-get 'session result) file
+                                                  (alist-get 'id result))))
+          (should (equal (alist-get 'session result) (scholia-session-default-name)))
+          (should (eq (scholia-db-annotation-author-kind head) 'user))
+          (should-not (scholia-db-annotation-review-agent head))))
+      (dolist (range '("code.el" "code.el:0" "code.el:3-2" "code.el:9"))
+        (should-error (limen-call "annotation.add"
+                                  `((range . ,range) (text . "x")) context)
+                      :type 'limen-invalid-arguments))
+      (should-error (limen-call "annotation.add"
+                                '((range . "code.el:1") (text . "x")
+                                  (session . "missing"))
+                                context)
+                    :type 'limen-invalid-arguments))))
+
+(ert-deftest limen-scholia-add-outside-the-project-stores-nothing ()
+  (limen-scholia-tests--with-project root
+    (let* ((outside (file-truename (make-temp-file "limen-scholia-outside" t)))
+           (away (limen-scholia-tests--write
+                  (expand-file-name "away.el" outside) "gamma\n"))
+           (context (limen-scholia-tests--context root)))
+      (unwind-protect
+          (progn
+            (dolist (range (list (concat away ":1") "../away.el:1" "missing.el:1"))
+              (should-error (limen-call "annotation.add"
+                                        `((range . ,range) (text . "far"))
+                                        context)
+                            :type 'limen-operation-failed))
+            (should-not (scholia-session-list)))
+        (delete-directory outside t)))))
+
 (provide 'limen-scholia-tests)
 ;;; limen-scholia-tests.el ends here

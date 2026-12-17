@@ -148,10 +148,12 @@ Inspect and answer scholia annotation threads.
 Usage: limen annotations <COMMAND>
 
 Commands:
-  sessions          List sessions with project-confined file counts
-  list [OPTIONS]    List annotations from visible or named sessions
-  show <ID>         Print the thread of a thread or turn id
-  export [OPTIONS]  Render a session's annotations in an export format
+  sessions            List sessions with project-confined file counts
+  list [OPTIONS]      List annotations from visible or named sessions
+  show <ID>           Print the thread of a thread or turn id
+  reply <ID> <TEXT>   Answer a thread or turn
+  add <RANGE> <TEXT>  Root a thread on a file's lines
+  export [OPTIONS]    Render a session's annotations in an export format
 
 Options:
   -h, --help  Print help
@@ -198,6 +200,40 @@ Arguments:
 Options:
       --since <ID>  Print only the turns after this turn
   -h, --help        Print help
+EOF
+}
+
+annotations_reply_help() {
+    cat <<'EOF'
+Answer a thread or turn. From an agent, the turn is the agent's and is
+recorded as delivered to its session, so it is never typed back to it.
+
+Usage: limen annotations reply <ID> <TEXT>
+
+Arguments:
+  <ID>    Thread or turn id the turn answers
+  <TEXT>  Text of the turn
+
+Options:
+  -h, --help  Print help
+EOF
+}
+
+annotations_add_help() {
+    cat <<'EOF'
+Root a thread on lines of a project file.
+
+Usage: limen annotations add <FILE:LINE[-LINE]> <TEXT> [OPTIONS]
+
+Arguments:
+  <FILE:LINE[-LINE]>  Project-relative or absolute file and its lines
+  <TEXT>              Text of the root
+
+Options:
+      --session <NAME>  Session; defaults to the one bound to the calling
+                        agent, else the project's
+      --agent <NAME>    Herdr agent the thread talks to, over the session's
+  -h, --help            Print help
 EOF
 }
 
@@ -413,6 +449,8 @@ show_help() {
                 "annotations sessions") annotations_sessions_help ;;
                 "annotations list") annotations_list_help ;;
                 "annotations show") annotations_show_help ;;
+                "annotations reply") annotations_reply_help ;;
+                "annotations add") annotations_add_help ;;
                 "annotations export") annotations_export_help ;;
                 *) usage help ;;
             esac
@@ -716,6 +754,54 @@ case ${1-} in
                     esac
                 done
                 [ -n "$id_seen" ] || usage annotations_show_help
+                arguments="{$argument_fields}"
+                ;;
+            reply)
+                case ${3-} in -h|--help) [ "$#" -eq 3 ] || usage annotations_reply_help; annotations_reply_help; exit 0 ;; esac
+                [ "$#" -eq 4 ] || usage annotations_reply_help
+                method=call
+                operation=annotation.reply
+                argument_fields=
+                add_string_argument id "$3"
+                add_string_argument text "$4"
+                arguments="{$argument_fields}"
+                ;;
+            add)
+                case ${3-} in -h|--help) [ "$#" -eq 3 ] || usage annotations_add_help; annotations_add_help; exit 0 ;; esac
+                method=call
+                operation=annotation.add
+                argument_fields=
+                positionals=0
+                session_seen=
+                agent_seen=
+                shift 2
+                while [ "$#" -gt 0 ]; do
+                    case $1 in
+                        --session)
+                            [ "$#" -ge 2 ] && [ -z "$session_seen" ] || usage annotations_add_help
+                            session_seen=true
+                            add_string_argument session "$2"
+                            shift 2
+                            ;;
+                        --agent)
+                            [ "$#" -ge 2 ] && [ -z "$agent_seen" ] || usage annotations_add_help
+                            agent_seen=true
+                            add_string_argument agent "$2"
+                            shift 2
+                            ;;
+                        -*) usage annotations_add_help ;;
+                        *)
+                            case $positionals in
+                                0) add_string_argument range "$1" ;;
+                                1) add_string_argument text "$1" ;;
+                                *) usage annotations_add_help ;;
+                            esac
+                            positionals=$((positionals + 1))
+                            shift
+                            ;;
+                    esac
+                done
+                [ "$positionals" -eq 2 ] || usage annotations_add_help
                 arguments="{$argument_fields}"
                 ;;
             export)

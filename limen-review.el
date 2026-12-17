@@ -43,6 +43,8 @@
 (declare-function scholia-db-annotation-sends "ext:scholia-db" (annotation))
 (declare-function scholia-db-annotation-review-agent "ext:scholia-db" (annotation))
 (declare-function scholia-db-session-review-agent "ext:scholia-db" (session-file))
+(declare-function scholia-db-make-send "ext:scholia-db" (&rest fields))
+(declare-function scholia-db-send-at "ext:scholia-db" (send))
 (declare-function scholia-db-send-review-p "ext:scholia-db" (send))
 (declare-function scholia-db-send-typing "ext:scholia-db" (send))
 (declare-function scholia-db-send-typed "ext:scholia-db" (send))
@@ -392,6 +394,17 @@ A send review did not queue returns `legacy'."
         ((scholia-db-send-typing send) 'typing)
         (t 'queued)))
 
+(defun limen-review-delivered-send (name receiver)
+  "Return a review send of a turn agent NAME wrote from RECEIVER.
+The turn reached its own receiver session as it was written, so the
+send holds every state at once and is never typed back."
+  (let* ((send (scholia-db-make-send
+                :kind 'agent :agent name
+                :session-id (limen-review-receiver-session-id receiver)
+                :transcript (limen-review-receiver-transcript receiver)))
+         (at (scholia-db-send-at send)))
+    (append send (list :queued at :typing at :typed at :delivered at))))
+
 (defun limen-review--send-to-p (send receiver)
   "Return non-nil when SEND goes to the receiver session id RECEIVER.
 Nil RECEIVER takes every send.  A send naming no receiver session goes
@@ -564,9 +577,13 @@ The first prompt recorded under its key wins."
   (error "Not implemented"))
 
 (defun limen-review-note-reply (session-id)
-  "Mark the latest open prompt of receiver SESSION-ID replied."
-  (ignore session-id)
-  (error "Not implemented"))
+  "Mark the open prompts of receiver SESSION-ID replied.
+The session answered through `annotations reply', so the `Stop' ending
+its prompt adds no agent turn."
+  (maphash (lambda (key prompt)
+             (when (equal (car key) session-id)
+               (setf (limen-review-prompt-replied prompt) t)))
+           limen-review--prompts))
 
 (defun limen-review--ingest (receiver prompt-id answer)
   "Add ANSWER as an agent turn to the thread prompt PROMPT-ID opened.
