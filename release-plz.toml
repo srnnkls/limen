@@ -8,3 +8,4 @@ git_only = true
 [[package]]
 name = "viewing"
 release = false
+git_only = false # else release-plz looks for the crate at the last v* tag
