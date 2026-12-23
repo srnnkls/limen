@@ -28,6 +28,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # setup-emacs runs nix right after starting its daemon; until the daemon
+      # listens, nix opens the store itself and fails for want of root.
+      - if: runner.os == 'macOS'
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      - name: Wait for the Nix daemon
+        if: runner.os == 'macOS'
+        timeout-minutes: 1
+        run: until nix store info --store daemon; do sleep 1; done
+
       - uses: jcs090218/setup-emacs@ffd830bca5865932d99c3d179263d8b0ebdd00c0 # v3
         with:
           version: ${{ matrix.emacs-version }}
