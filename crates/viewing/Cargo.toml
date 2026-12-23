@@ -1,0 +1,12 @@
+[package]
+name = "viewing"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.90"
+description = "Which hc terminal shows a Claude background job. A component of Limen without a stable API."
+license = "GPL-3.0-or-later"
+repository = "https://github.com/srnnkls/limen"
+publish = false
+
+[lints]
+workspace = true

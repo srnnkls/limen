@@ -1,61 +1,63 @@
-//! The agent's own hc terminal, labelled with the harness session it runs.
+//! The label on an hc terminal that names the harness session it shows.
 
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hc_terminal::Terminal;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
+use viewing::{Relabel, Report, SessionId};
 
+use crate::background::Sighting;
+use crate::hc::{self, Request, SESSION_LABEL, Target};
 use crate::hook::model::Provider;
-use crate::origin::Origin;
+use crate::origin::Job;
 use crate::runtime::Runtime;
-
-/// The longest the label request waits on the hc core.
-const LABEL_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// The most ancestors the walk from a hook to its agent visits.
 const ANCESTRY_LIMIT: usize = 64;
 
 /// A process as the walk from a hook to its agent sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Process {
+pub(crate) struct Process {
     /// The parent's pid.
-    pub parent: u32,
+    pub(crate) parent: u32,
     /// The name of the executable it runs, without its directory.
-    pub name: String,
+    pub(crate) name: String,
 }
 
-/// The process hc reports in the foreground of a terminal: the terminal's own agent.
+/// The process whose hooks speak for a terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Foreground {
+struct Agent {
     pid: u32,
     name: String,
 }
 
 /// The harness session a hook payload names.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Session {
-    /// The harness's session id.
-    pub id: String,
+pub(crate) struct Session {
+    provider: Provider,
+    id: SessionId,
     /// The session's transcript path, when the payload names one.
-    pub path: Option<String>,
-    /// How the session started, when the payload says.
-    pub source: Option<String>,
-    /// Whether the payload starts the session.
-    pub start: bool,
+    path: Option<String>,
+    event: Event,
+}
+
+/// What a hook payload says happened to its session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Event {
+    /// It started, from the source the payload names.
+    Started(Option<String>),
+    /// Anything else.
+    Continued,
 }
 
 impl Session {
     /// The session `payload` names, or none for a payload without one or from a
     /// harness run inside the agent: a Claude subagent or a nested Codex thread.
-    #[must_use]
-    pub fn read(
+    pub(crate) fn read(
         provider: Provider,
         payload: &Value,
         var: impl Fn(&str) -> Option<String>,
@@ -67,76 +69,86 @@ impl Session {
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
         };
-        let id = text("session_id")?;
+        let id = SessionId::try_from(text("session_id")?).ok()?;
         match provider {
             Provider::Claude if text("agent_id").is_some() => return None,
             Provider::Codex
                 if var("CODEX_THREAD_ID")
-                    .is_some_and(|thread| !thread.is_empty() && thread != id) =>
+                    .is_some_and(|thread| !thread.is_empty() && thread != id.as_str()) =>
             {
                 return None;
             }
             _ => {}
         }
-        let start = text("hook_event_name").as_deref() == Some("SessionStart");
+        let event = if text("hook_event_name").as_deref() == Some("SessionStart") {
+            Event::Started(text("source"))
+        } else {
+            Event::Continued
+        };
         Some(Self {
+            provider,
             id,
             path: text("transcript_path"),
-            source: if start { text("source") } else { None },
-            start,
+            event,
         })
+    }
+
+    fn report(&self) -> Report {
+        match self.event {
+            Event::Started(_) => Report::Started(self.id.clone()),
+            Event::Continued => Report::Continued(self.id.clone()),
+        }
+    }
+
+    /// The labels that name the session; an empty one removes the previous session's.
+    fn labels(&self) -> Map<String, Value> {
+        let source = match &self.event {
+            Event::Started(source) => source.as_deref(),
+            Event::Continued => None,
+        };
+        labels([
+            self.id.as_str(),
+            self.path.as_deref().unwrap_or_default(),
+            source.unwrap_or_default(),
+            self.provider.name(),
+        ])
     }
 }
 
-/// The `terminal.label` request line that labels `terminal` with `session` of `provider`.
-///
-/// A missing path or source is sent empty, which removes the previous session's.
-#[must_use]
-pub fn request(terminal: &str, session: &Session, provider: Provider) -> String {
-    let mut labels = Map::new();
-    labels.insert("session.id".into(), session.id.clone().into());
-    labels.insert(
-        "session.path".into(),
-        session.path.clone().unwrap_or_default().into(),
-    );
-    labels.insert(
-        "session.source".into(),
-        session.source.clone().unwrap_or_default().into(),
-    );
-    labels.insert("session.agent".into(), provider.name().into());
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "terminal.label",
-        "params": {"terminal": terminal, "labels": labels},
-    });
-    format!("{request}\n")
+fn labels(values: [&str; 4]) -> Map<String, Value> {
+    [
+        SESSION_LABEL,
+        "session.path",
+        "session.source",
+        "session.agent",
+    ]
+    .into_iter()
+    .zip(values)
+    .map(|(name, value)| (name.to_owned(), value.into()))
+    .collect()
 }
 
-/// The name of the record of the session `terminal` was last labelled with.
-fn record_name(terminal: &Terminal) -> String {
-    URL_SAFE_NO_PAD.encode(format!("{}\0{}", terminal.socket, terminal.id))
+/// The record of the session `target` was last labelled with.
+fn record(runtime: &Runtime, target: &Target) -> PathBuf {
+    let name = format!("{}\0{}", target.socket, target.terminal.as_str());
+    runtime.labels().join(URL_SAFE_NO_PAD.encode(name))
 }
 
-/// Whether hook process `hook` runs under `foreground` rather than under an agent it started.
+/// Whether hook process `hook` runs under `agent` rather than under an agent it started.
 ///
-/// The walk up from `hook` stops at the first process named like `foreground`: a headless
+/// The walk up from `hook` stops at the first process named like `agent`: a headless
 /// `claude -p` run from inside the terminal's Claude is named alike but is not it.  A walk
 /// that `process_of` cannot follow finds no other agent and counts as the terminal's own.
-fn runs_under(
-    foreground: &Foreground,
-    hook: u32,
-    process_of: impl Fn(u32) -> Option<Process>,
-) -> bool {
+fn runs_under(agent: &Agent, hook: u32, process_of: impl Fn(u32) -> Option<Process>) -> bool {
     let mut pid = hook;
     for _ in 0..ANCESTRY_LIMIT {
-        if pid == foreground.pid {
+        if pid == agent.pid {
             return true;
         }
         let Some(process) = process_of(pid) else {
             return true;
         };
-        if process.name == foreground.name {
+        if process.name == agent.name {
             return false;
         }
         if process.parent <= 1 || process.parent == pid {
@@ -148,8 +160,7 @@ fn runs_under(
 }
 
 /// The parent and executable name of process `pid`, or none when it cannot be read.
-#[must_use]
-pub fn process(pid: u32) -> Option<Process> {
+pub(crate) fn process(pid: u32) -> Option<Process> {
     if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
         let (head, tail) = stat.rsplit_once(')')?;
         return Some(Process {
@@ -172,72 +183,76 @@ pub fn process(pid: u32) -> Option<Process> {
     })
 }
 
-/// Labels the hook's terminal with the session `payload` names, when it names one the
-/// terminal does not carry yet, or on every `SessionStart`.  Failures are silent.
-///
-/// The terminal belongs to its foreground agent: an agent that one started inherits the
-/// terminal's environment, and its hooks, found through `process_of`, label nothing.
-pub fn update(
-    provider: Provider,
-    payload: &[u8],
+/// Labels an interactive agent's own terminal, once per session and on every start of one.
+pub(crate) fn own(
+    target: &Target,
+    session: &Session,
     runtime: &Runtime,
-    var: impl Fn(&str) -> Option<String>,
-    origin: &Origin,
     process_of: impl Fn(u32) -> Option<Process>,
 ) {
-    let Ok(payload) = serde_json::from_slice::<Value>(payload) else {
-        return;
+    let known = || {
+        fs::read_to_string(record(runtime, target)).is_ok_and(|last| last == session.id.as_str())
     };
-    let Some(session) = Session::read(provider, &payload, &var) else {
-        return;
-    };
-    let Some(target) = &origin.terminal else {
-        return;
-    };
-    let record = runtime.labels().join(record_name(target));
-    if !session.start && fs::read_to_string(&record).is_ok_and(|last| last == session.id) {
+    if session.event == Event::Continued && known() {
         return;
     }
-    if !origin.background
-        && foreground(target)
-            .is_some_and(|agent| !runs_under(&agent, std::process::id(), &process_of))
-    {
-        return;
-    }
-    if call(target, &request(&target.id, &session, provider)).is_ok() {
-        let _ = remember(runtime, &record, &session.id);
+    if speaks_for(foreground(target), process_of) {
+        set(target, session, runtime);
     }
 }
 
+/// Moves the label of a background job's session to the terminal that shows the job.
+pub(crate) fn follow(
+    job: &Job,
+    sighting: &Sighting,
+    session: &Session,
+    runtime: &Runtime,
+    process_of: impl Fn(u32) -> Option<Process>,
+) {
+    let changes = sighting.viewing.relabel(&session.report());
+    let agent = || {
+        let pid = u32::from(sighting.agent?);
+        let name = process_of(pid)?.name;
+        Some(Agent { pid, name })
+    };
+    if changes.is_empty() || !speaks_for(agent(), &process_of) {
+        return;
+    }
+    for change in changes {
+        match change {
+            Relabel::Set(terminal) => set(&job.target(&terminal), session, runtime),
+            Relabel::Clear(terminal) => clear(&job.target(&terminal), runtime),
+        }
+    }
+}
+
+/// Whether this hook is the agent's own; one whose agent is unknown counts as such.
+fn speaks_for(agent: Option<Agent>, process_of: impl Fn(u32) -> Option<Process>) -> bool {
+    agent.is_none_or(|agent| runs_under(&agent, std::process::id(), process_of))
+}
+
 /// The process in the foreground of `target`, or none when hc does not say.
-fn foreground(target: &Terminal) -> Option<Foreground> {
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "terminal.get",
-        "params": {"terminal": target.id},
-    });
-    let result = call(target, &format!("{request}\n")).ok()?;
+fn foreground(target: &Target) -> Option<Agent> {
+    let result = hc::call(&target.socket, &Request::Get(&target.terminal)).ok()?;
     let foreground = result.get("foreground")?;
-    Some(Foreground {
+    Some(Agent {
         pid: u32::try_from(foreground.get("pid")?.as_u64()?).ok()?,
         name: foreground.get("name")?.as_str()?.to_owned(),
     })
 }
 
-/// Sends the request `line` to the core of `target` and returns its result.
-fn call(target: &Terminal, line: &str) -> io::Result<Value> {
-    let mut stream = UnixStream::connect(&target.socket)?;
-    stream.set_read_timeout(Some(LABEL_TIMEOUT))?;
-    stream.set_write_timeout(Some(LABEL_TIMEOUT))?;
-    stream.write_all(line.as_bytes())?;
-    let mut reply = String::new();
-    BufReader::new(stream).read_line(&mut reply)?;
-    let mut reply: Value = serde_json::from_str(&reply)?;
-    reply
-        .get_mut("result")
-        .map(Value::take)
-        .ok_or_else(|| io::Error::other("hc refused the request"))
+fn set(target: &Target, session: &Session, runtime: &Runtime) {
+    let request = Request::Label(&target.terminal, session.labels());
+    if hc::call(&target.socket, &request).is_ok() {
+        let _ = remember(runtime, &record(runtime, target), session.id.as_str());
+    }
+}
+
+fn clear(target: &Target, runtime: &Runtime) {
+    let request = Request::Label(&target.terminal, labels([""; 4]));
+    if hc::call(&target.socket, &request).is_ok() {
+        let _ = fs::remove_file(record(runtime, target));
+    }
 }
 
 fn remember(runtime: &Runtime, record: &Path, session: &str) -> io::Result<()> {
@@ -250,9 +265,14 @@ fn remember(runtime: &Runtime, record: &Path, session: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Foreground, Process, Session, Terminal, process, request, runs_under, update};
+    use super::{
+        Agent, Event, Process, Session, follow, own, process, record as record_of, remember,
+        runs_under,
+    };
+    use crate::background::observe;
+    use crate::hc::{Request, Target};
     use crate::hook::model::Provider;
-    use crate::origin::Origin;
+    use crate::origin::Job;
     use crate::runtime::Runtime;
     use serde_json::{Value, json};
     use std::io::{BufRead, BufReader, Write};
@@ -264,39 +284,64 @@ mod tests {
         None
     }
 
-    /// An hc core at `socket` that answers `connections` requests, reporting `foreground`
-    /// for `terminal.get`, and returns the requests it received.
-    fn hc_core(socket: &Path, connections: usize, foreground: Value) -> JoinHandle<Vec<Value>> {
+    struct Core(JoinHandle<Vec<Value>>);
+
+    impl Core {
+        /// The requests the core received.
+        fn finish(self, socket: &Path) -> Vec<Value> {
+            let mut done = UnixStream::connect(socket).unwrap();
+            done.write_all(b"{\"method\":\"done\"}\n").unwrap();
+            self.0.join().unwrap()
+        }
+    }
+
+    /// An hc core at `socket` that answers every request with `result`.
+    fn hc_core(socket: &Path, result: Value) -> Core {
         let listener = UnixListener::bind(socket).unwrap();
-        std::thread::spawn(move || {
+        Core(std::thread::spawn(move || {
             let mut received = Vec::new();
-            for stream in listener.incoming().take(connections) {
+            for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let mut line = String::new();
                 BufReader::new(&stream).read_line(&mut line).unwrap();
                 let request = serde_json::from_str::<Value>(&line).unwrap();
-                let result = if request["method"] == "terminal.get" {
-                    json!({"foreground": foreground})
-                } else {
-                    json!({})
-                };
+                if request["method"] == "done" {
+                    break;
+                }
                 let reply = json!({"jsonrpc": "2.0", "id": 1, "result": result});
                 stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
                 received.push(request);
             }
             received
-        })
+        }))
     }
 
-    fn origin(socket: &Path, background: bool) -> Origin {
-        Origin {
-            session: None,
-            terminal: Some(Terminal {
-                socket: socket.to_string_lossy().into_owned(),
-                id: "t2".into(),
-            }),
-            background,
+    /// This process, run by a `claude` that the `claude` at `agent` started.
+    fn nested_in(agent: u32) -> impl Fn(u32) -> Option<Process> {
+        let hook = std::process::id();
+        move |pid| {
+            let (parent, name) = match pid {
+                3_000_000 => (agent, "claude"),
+                pid if pid == agent => (1, "claude"),
+                pid if pid == hook => (3_000_000, "limen-io"),
+                _ => return None,
+            };
+            Some(Process {
+                parent,
+                name: name.into(),
+            })
         }
+    }
+
+    fn target(socket: &Path) -> Target {
+        Target {
+            socket: socket.to_string_lossy().into_owned(),
+            terminal: "t2".to_owned().try_into().unwrap(),
+        }
+    }
+
+    fn session(payload: &Value) -> Session {
+        Session::read(Provider::Claude, payload, |_| None).unwrap()
     }
 
     fn start() -> Value {
@@ -310,8 +355,8 @@ mod tests {
 
     #[test]
     fn requests_the_four_labels_in_one_line() {
-        let session = Session::read(Provider::Claude, &start(), |_| None).unwrap();
-        let line = request("t4", &session, Provider::Claude);
+        let terminal = "t4".to_owned().try_into().unwrap();
+        let line = Request::Label(&terminal, session(&start()).labels()).encode();
         assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
         let sent: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(
@@ -334,9 +379,8 @@ mod tests {
     fn clears_a_path_and_source_the_payload_lacks() {
         let payload = json!({"hook_event_name": "Stop", "session_id": "s", "source": "resume"});
         let session = Session::read(Provider::Codex, &payload, |_| None).unwrap();
-        assert!(!session.start);
-        let sent: Value = serde_json::from_str(&request("t1", &session, Provider::Codex)).unwrap();
-        let labels = &sent["params"]["labels"];
+        assert_eq!(session.event, Event::Continued);
+        let labels = session.labels();
         assert_eq!(labels["session.path"], "");
         assert_eq!(labels["session.source"], "");
         assert_eq!(labels["session.agent"], "codex");
@@ -357,8 +401,8 @@ mod tests {
     }
 
     #[test]
-    fn a_hook_belongs_to_the_nearest_agent_named_like_the_foreground() {
-        let foreground = Foreground {
+    fn a_hook_belongs_to_the_nearest_agent_of_the_same_name() {
+        let agent = Agent {
             pid: 10,
             name: "claude".into(),
         };
@@ -377,10 +421,10 @@ mod tests {
                 name: name.into(),
             })
         };
-        assert!(runs_under(&foreground, 100, tree));
-        assert!(!runs_under(&foreground, 200, tree));
-        assert!(runs_under(&foreground, 300, tree));
-        assert!(runs_under(&foreground, 400, tree));
+        assert!(runs_under(&agent, 100, tree));
+        assert!(!runs_under(&agent, 200, tree));
+        assert!(runs_under(&agent, 300, tree));
+        assert!(runs_under(&agent, 400, tree));
     }
 
     #[test]
@@ -394,33 +438,21 @@ mod tests {
     fn labels_a_new_session_once_and_every_session_start() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("hc.sock");
-        let own = json!({"pid": std::process::id(), "name": "claude"});
-        let core = hc_core(&socket, 6, own);
+        let agent = json!({"pid": std::process::id(), "name": "claude"});
+        let core = hc_core(&socket, json!({"foreground": agent}));
         let runtime = Runtime::at(dir.path().join("limen"));
-        let event = |name: &str, id: &str| {
-            json!({"hook_event_name": name, "session_id": id})
-                .to_string()
-                .into_bytes()
-        };
+        let event = |name: &str, id: &str| json!({"hook_event_name": name, "session_id": id});
         for payload in [
-            start().to_string().into_bytes(),
+            start(),
             event("Stop", "abc-123"),
-            start().to_string().into_bytes(),
+            start(),
             event("PreToolUse", "abc-123"),
             event("Stop", "def-456"),
         ] {
-            update(
-                Provider::Claude,
-                &payload,
-                &runtime,
-                |_: &str| None,
-                &origin(&socket, false),
-                no_process,
-            );
+            own(&target(&socket), &session(&payload), &runtime, no_process);
         }
         let ids: Vec<_> = core
-            .join()
-            .unwrap()
+            .finish(&socket)
             .iter()
             .filter(|request| request["method"] == "terminal.label")
             .map(|request| request["params"]["labels"]["session.id"].clone())
@@ -432,57 +464,64 @@ mod tests {
     fn an_agent_the_terminal_s_agent_started_labels_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("hc.sock");
-        let core = hc_core(&socket, 2, json!({"pid": 4_000_000, "name": "claude"}));
+        let foreground = json!({"pid": 4_000_000, "name": "claude"});
+        let core = hc_core(&socket, json!({"foreground": foreground}));
         let runtime = Runtime::at(dir.path().join("limen"));
-        let hook = std::process::id();
-        let nested = move |pid: u32| match pid {
-            pid if pid == hook => Some(Process {
-                parent: 3_000_000,
-                name: "limen-io".into(),
-            }),
-            3_000_000 => Some(Process {
-                parent: 4_000_000,
-                name: "claude".into(),
-            }),
-            _ => None,
-        };
-        update(
-            Provider::Claude,
-            &start().to_string().into_bytes(),
-            &runtime,
-            |_: &str| None,
-            &origin(&socket, false),
-            nested,
-        );
-        let mut done = UnixStream::connect(&socket).unwrap();
-        done.write_all(b"{\"method\":\"done\"}\n").unwrap();
-        let mut reply = String::new();
-        BufReader::new(done).read_line(&mut reply).unwrap();
-        let methods: Vec<_> = core
-            .join()
-            .unwrap()
-            .iter()
-            .map(|request| request["method"].clone())
-            .collect();
-        assert_eq!(methods, ["terminal.get", "done"]);
+        let nested = nested_in(4_000_000);
+        own(&target(&socket), &session(&start()), &runtime, nested);
+        let requests = core.finish(&socket);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["method"], "terminal.get");
         assert!(!runtime.labels().exists());
     }
 
-    #[test]
-    fn a_background_job_labels_the_terminal_showing_it() {
+    /// Runs one hook of job `3765d2d4`, shown on `t2` while `t1` still carries its label.
+    fn report_from_a_job(process_of: impl Fn(u32) -> Option<Process>) -> (Vec<Value>, Vec<bool>) {
         let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let record = json!({"pid": 4_000_000, "jobId": "3765d2d4"});
+        std::fs::write(sessions.join("4000000.json"), record.to_string()).unwrap();
+        let terminals = json!([
+            {"address": "t1", "foreground": {"pid": 7, "argv": ["zsh"]},
+             "labels": {"session.id": "abc-123"}},
+            {"address": "t2", "foreground": {"pid": 8, "argv": ["claude", "attach", "3765d2d4"]}},
+        ]);
         let socket = dir.path().join("hc.sock");
-        let core = hc_core(&socket, 1, json!({"pid": 4_000_000, "name": "claude"}));
-        update(
-            Provider::Claude,
-            &start().to_string().into_bytes(),
-            &Runtime::at(dir.path().join("limen")),
-            |_: &str| None,
-            &origin(&socket, true),
-            no_process,
-        );
-        let requests = core.join().unwrap();
-        assert_eq!(requests[0]["method"], "terminal.label");
-        assert_eq!(requests[0]["params"]["terminal"], "t2");
+        let core = hc_core(&socket, json!({"terminals": terminals}));
+        let runtime = Runtime::at(dir.path().join("limen"));
+        let job = Job {
+            id: "3765d2d4".to_owned().try_into().unwrap(),
+            socket: socket.to_string_lossy().into_owned(),
+            sessions,
+        };
+        let on = |terminal: &str| job.target(&terminal.to_owned().try_into().unwrap());
+        remember(&runtime, &record_of(&runtime, &on("t1")), "abc-123").unwrap();
+        let event = json!({"hook_event_name": "Stop", "session_id": "abc-123"});
+        let sighting = observe(&job).unwrap();
+        follow(&job, &sighting, &session(&event), &runtime, process_of);
+        let recorded = ["t1", "t2"].map(|terminal| record_of(&runtime, &on(terminal)).exists());
+        (core.finish(&socket), recorded.to_vec())
+    }
+
+    #[test]
+    fn a_background_job_s_label_moves_to_the_terminal_showing_it() {
+        let (requests, recorded) = report_from_a_job(no_process);
+        let labelled: Vec<_> = requests[1..]
+            .iter()
+            .map(|request| &request["params"])
+            .map(|params| (&params["terminal"], &params["labels"]["session.id"]))
+            .map(|(terminal, id)| (terminal.as_str().unwrap(), id.as_str().unwrap()))
+            .collect();
+        assert_eq!(labelled, [("t1", ""), ("t2", "abc-123")]);
+        assert_eq!(recorded, [false, true]);
+    }
+
+    #[test]
+    fn an_agent_a_background_job_started_moves_no_label() {
+        let (requests, recorded) = report_from_a_job(nested_in(4_000_000));
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["method"], "terminal.list");
+        assert_eq!(recorded, [true, false]);
     }
 }

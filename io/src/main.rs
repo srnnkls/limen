@@ -6,7 +6,6 @@ use std::process::ExitCode;
 use limen_io::holder::{self, HolderError, NOT_OWNER};
 use limen_io::hook;
 use limen_io::hook::model::Provider;
-use limen_io::origin::Origin;
 use limen_io::runtime::Runtime;
 
 const USAGE: &str =
@@ -28,9 +27,9 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        ["terminal"] => match Origin::read(var).and_then(|origin| origin.terminal) {
-            Some(terminal) => {
-                println!("{}\n{}", terminal.socket, terminal.id);
+        ["terminal"] => match hook::terminal(var) {
+            Some(target) => {
+                println!("{}\n{}", target.socket, target.terminal.as_str());
                 ExitCode::SUCCESS
             }
             None => ExitCode::FAILURE,

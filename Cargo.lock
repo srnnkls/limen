@@ -66,15 +66,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hc-terminal"
-version = "0.1.0"
-source = "git+https://github.com/srnnkls/linea?rev=84e1d71ddc11c649398b165fc0a7e30d55a09270#84e1d71ddc11c649398b165fc0a7e30d55a09270"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -106,13 +97,13 @@ name = "limen-io"
 version = "0.3.0"
 dependencies = [
  "base64",
- "hc-terminal",
  "pabal",
  "redb",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "viewing",
 ]
 
 [[package]]
@@ -315,6 +306,10 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "viewing"
+version = "0.0.1"
 
 [[package]]
 name = "windows-link"

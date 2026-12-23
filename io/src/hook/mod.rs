@@ -9,8 +9,10 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::label;
-use crate::origin::Origin;
+use crate::background;
+use crate::hc::Target;
+use crate::label::{self, Session};
+use crate::origin::{Origin, Place};
 use crate::runtime::Runtime;
 use model::{Hook, HookFrame, Provider};
 use wire::{ACK, ShimAnswer};
@@ -28,7 +30,7 @@ pub fn run(
     cwd: &Path,
     var: impl Fn(&str) -> Option<String>,
 ) {
-    let Some(origin) = Origin::read(&var) else {
+    let Some(origin) = Origin::parse(&var) else {
         return;
     };
     let mut payload = Vec::new();
@@ -36,16 +38,35 @@ pub fn run(
         return;
     }
     let runtime = Runtime::from_env(&var);
-    label::update(provider, &payload, &runtime, &var, &origin, label::process);
-    let (server, pane) = origin
-        .terminal
-        .map(|shown| (shown.socket, shown.id))
-        .unzip();
+    let session = serde_json::from_slice(&payload)
+        .ok()
+        .and_then(|payload| Session::read(provider, &payload, &var));
+    let place = match origin {
+        Origin::Interactive(place) => {
+            if let (Some(target), Some(session)) = (place.target(), &session) {
+                label::own(target, session, &runtime, label::process);
+            }
+            place
+        }
+        Origin::Background(job) => {
+            let Ok(sighting) = background::observe(&job) else {
+                return;
+            };
+            if let Some(session) = &session {
+                label::follow(&job, &sighting, session, &runtime, label::process);
+            }
+            let Some(viewer) = sighting.viewing.viewer() else {
+                return;
+            };
+            Place::Terminal(job.target(viewer))
+        }
+    };
+    let target = place.target();
     let frame = HookFrame {
         provider,
-        session: origin.session,
-        server,
-        pane,
+        session: place.session().map(str::to_owned),
+        server: target.map(|target| target.socket.clone()),
+        pane: target.map(|target| target.terminal.as_str().to_owned()),
         cwd: cwd.to_string_lossy().into_owned(),
         payload,
     };
@@ -53,6 +74,17 @@ pub fn run(
         return;
     };
     let _ = deliver(&runtime, hook.frame(), output);
+}
+
+/// The hc terminal showing the agent whose environment `var` reads.
+pub fn terminal(var: impl Fn(&str) -> Option<String>) -> Option<Target> {
+    match Origin::parse(var)? {
+        Origin::Interactive(place) => place.target().cloned(),
+        Origin::Background(job) => {
+            let sighting = background::observe(&job).ok()?;
+            sighting.viewing.viewer().map(|viewer| job.target(viewer))
+        }
+    }
 }
 
 fn deliver(runtime: &Runtime, event: &HookFrame, mut output: impl Write) -> io::Result<()> {
