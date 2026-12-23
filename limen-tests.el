@@ -1795,6 +1795,7 @@
                                       (concat "LIMEN_CAPTURE=" capture)
                                       (concat "LIMEN_RESPONSE=" response)
                                       "LIMEN_SESSION" "HC_TERMINAL_ID" "LIMEN_FAIL"
+                                      "CLAUDE_JOB_DIR"
                                       "LIMEN_SLOW" "HC_TERMINAL_SOCKET")
                                 process-environment)))
                    (with-temp-buffer
@@ -1837,10 +1838,13 @@
                 (should (equal (decoded (alist-get 'server_base64 request))
                                "/tmp/hc.sock"))
                 (should (equal (decoded (alist-get 'pane_base64 request)) "t7"))))
-            (pcase-let ((`(,status . ,text) (run nil "hook" "claude")))
-              (should (= status 0))
-              (should (equal text ""))
-              (should-not (file-exists-p capture)))
+            (dolist (environment '(nil
+                                   ("LIMEN_SESSION=limen-1" "HC_TERMINAL_ID=t7"
+                                    "CLAUDE_JOB_DIR=/jobs/3765d2d4")))
+              (pcase-let ((`(,status . ,text) (run environment "hook" "claude")))
+                (should (= status 0))
+                (should (equal text ""))
+                (should-not (file-exists-p capture))))
             (pcase-let ((`(,status . ,text)
                          (run '("LIMEN_SESSION=limen-1" "LIMEN_FAIL=1")
                               "hook" "claude")))

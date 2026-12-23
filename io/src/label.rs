@@ -1,6 +1,5 @@
 //! The agent's own hc terminal, labelled with the harness session it runs.
 
-use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -137,28 +136,6 @@ pub fn request(terminal: &str, session: &Session, provider: Provider) -> String 
     format!("{request}\n")
 }
 
-/// The terminal the agent of this hook runs in.
-///
-/// A Claude background job runs under the shared daemon, whose environment is that of
-/// whichever terminal started it, so its terminal is the one of the interactive
-/// session that parked it, read from that process's environment through `env_of`.
-pub fn terminal(
-    provider: Provider,
-    var: impl Fn(&str) -> Option<String>,
-    env_of: impl Fn(u32) -> HashMap<String, String>,
-) -> Option<Terminal> {
-    if parked(provider, &var) {
-        let job_dir = var("CLAUDE_JOB_DIR").filter(|dir| !dir.is_empty())?;
-        return parking_terminal(Path::new(&job_dir), env_of);
-    }
-    Terminal::from_vars(var)
-}
-
-/// Whether the hook runs in a Claude background job, away from the terminal it labels.
-fn parked(provider: Provider, var: impl Fn(&str) -> Option<String>) -> bool {
-    provider == Provider::Claude && var("CLAUDE_CODE_SESSION_KIND").as_deref() == Some("bg")
-}
-
 /// Whether hook process `hook` runs under `foreground` rather than under an agent it started.
 ///
 /// The walk up from `hook` stops at the first process named like `foreground`: a headless
@@ -213,59 +190,6 @@ pub fn process(pid: u32) -> Option<Process> {
     })
 }
 
-/// The terminal of the interactive Claude session that parked the job in `job_dir`.
-fn parking_terminal(
-    job_dir: &Path,
-    env_of: impl Fn(u32) -> HashMap<String, String>,
-) -> Option<Terminal> {
-    let job_id = job_dir.file_name()?.to_str()?;
-    let sessions = job_dir.parent()?.parent()?.join("sessions");
-    fs::read_dir(sessions)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .filter_map(|path| serde_json::from_slice::<Value>(&fs::read(path).ok()?).ok())
-        .filter(|record| {
-            record.get("kind").and_then(Value::as_str) == Some("interactive")
-                && record.get("parkedJobId").and_then(Value::as_str) == Some(job_id)
-        })
-        .filter_map(|record| u32::try_from(record.get("pid")?.as_u64()?).ok())
-        .find_map(|pid| {
-            let env = env_of(pid);
-            Terminal::from_vars(|name| env.get(name).cloned())
-        })
-}
-
-/// The `HC_TERMINAL_*` environment of process `pid`, empty when it cannot be read.
-#[must_use]
-pub fn process_env(pid: u32) -> HashMap<String, String> {
-    let entries: Vec<String> = match fs::read(format!("/proc/{pid}/environ")) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes)
-            .split('\0')
-            .map(str::to_owned)
-            .collect(),
-        Err(_) => Command::new("ps")
-            .args(["eww", "-o", "command=", "-p", &pid.to_string()])
-            .output()
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .split_whitespace()
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default(),
-    };
-    entries
-        .into_iter()
-        .filter(|entry| entry.starts_with("HC_TERMINAL_"))
-        .filter_map(|entry| {
-            let (name, value) = entry.split_once('=')?;
-            Some((name.to_owned(), value.to_owned()))
-        })
-        .collect()
-}
-
 /// Labels the hook's terminal with the session `payload` names, when it names one the
 /// terminal does not carry yet, or on every `SessionStart`.  Failures are silent.
 ///
@@ -276,7 +200,6 @@ pub fn update(
     payload: &[u8],
     runtime: &Runtime,
     var: impl Fn(&str) -> Option<String>,
-    env_of: impl Fn(u32) -> HashMap<String, String>,
     process_of: impl Fn(u32) -> Option<Process>,
 ) {
     let Ok(payload) = serde_json::from_slice::<Value>(payload) else {
@@ -285,17 +208,14 @@ pub fn update(
     let Some(session) = Session::read(provider, &payload, &var) else {
         return;
     };
-    let parked = parked(provider, &var);
-    let Some(target) = terminal(provider, &var, env_of) else {
+    let Some(target) = Terminal::from_vars(&var) else {
         return;
     };
     let record = runtime.labels().join(target.record_name());
     if !session.start && fs::read_to_string(&record).is_ok_and(|last| last == session.id) {
         return;
     }
-    if !parked
-        && foreground(&target)
-            .is_some_and(|agent| !runs_under(&agent, std::process::id(), &process_of))
+    if foreground(&target).is_some_and(|agent| !runs_under(&agent, std::process::id(), &process_of))
     {
         return;
     }
@@ -345,21 +265,14 @@ fn remember(runtime: &Runtime, record: &Path, session: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Foreground, Process, Session, Terminal, process, request, runs_under, terminal, update,
-    };
+    use super::{Foreground, Process, Session, process, request, runs_under, update};
     use crate::hook::model::Provider;
     use crate::runtime::Runtime;
     use serde_json::{Value, json};
-    use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
     use std::thread::JoinHandle;
-
-    fn no_env(_: u32) -> HashMap<String, String> {
-        HashMap::new()
-    }
 
     fn no_process(_: u32) -> Option<Process> {
         None
@@ -456,55 +369,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_a_background_job_s_terminal_through_the_parking_session() {
-        let home = tempfile::tempdir().unwrap();
-        let sessions = home.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
-        let job_dir = home.path().join("jobs").join("job-7");
-        for (pid, kind, job) in [
-            (11, "interactive", "job-6"),
-            (12, "bg", "job-7"),
-            (13, "interactive", "job-7"),
-        ] {
-            let record = json!({"pid": pid, "kind": kind, "parkedJobId": job});
-            std::fs::write(sessions.join(format!("{pid}.json")), record.to_string()).unwrap();
-        }
-        let job = job_dir.to_string_lossy().into_owned();
-        let var = |name: &str| match name {
-            "CLAUDE_CODE_SESSION_KIND" => Some("bg".to_owned()),
-            "CLAUDE_JOB_DIR" => Some(job.clone()),
-            "HC_TERMINAL_SOCKET" => Some("/daemon.sock".to_owned()),
-            "HC_TERMINAL_ID" => Some("t1".to_owned()),
-            _ => None,
-        };
-        let env_of = |pid: u32| {
-            let terminal = format!("t{pid}");
-            [
-                ("HC_TERMINAL_SOCKET", "/hc.sock"),
-                ("HC_TERMINAL_ID", terminal.as_str()),
-            ]
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-            .collect()
-        };
-        assert_eq!(
-            terminal(Provider::Claude, var, env_of),
-            Some(Terminal {
-                socket: "/hc.sock".into(),
-                terminal: "t13".into()
-            })
-        );
-        assert_eq!(terminal(Provider::Claude, var, no_env), None);
-        assert_eq!(
-            terminal(Provider::Codex, var, no_env),
-            Some(Terminal {
-                socket: "/daemon.sock".into(),
-                terminal: "t1".into()
-            })
-        );
-    }
-
-    #[test]
     fn a_hook_belongs_to_the_nearest_agent_named_like_the_foreground() {
         let foreground = Foreground {
             pid: 10,
@@ -562,7 +426,6 @@ mod tests {
                 &payload,
                 &runtime,
                 hc_vars(&socket),
-                no_env,
                 no_process,
             );
         }
@@ -599,7 +462,6 @@ mod tests {
             &start().to_string().into_bytes(),
             &runtime,
             hc_vars(&socket),
-            no_env,
             nested,
         );
         let mut done = UnixStream::connect(&socket).unwrap();

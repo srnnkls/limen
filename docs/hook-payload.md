@@ -139,9 +139,8 @@ knows the terminal and not the conversation in it. One `terminal.label` request 
 
 It labels on every `SessionStart`, since `/clear`, resume and fork start a new session, and on any
 other event whose `session_id` differs from the one last written to that terminal. The terminal is
-`HC_TERMINAL_ID` on the core at `HC_TERMINAL_SOCKET`. A Claude background job
-(`CLAUDE_CODE_SESSION_KIND=bg`) runs under a daemon that carries some other terminal's
-environment, so its terminal is the one of the interactive session that parked it, read from that
-process's environment. A Claude subagent's hook and a Codex thread nested in the agent label
-nothing. Labelling needs neither Emacs nor the holder, fails silently, and gives up after half a
-second; `bin/limen` without `limen-io` does not label.
+`HC_TERMINAL_ID` on the core at `HC_TERMINAL_SOCKET`. A Claude subagent's hook and a Codex thread
+nested in the agent label nothing. A Claude background job (`CLAUDE_JOB_DIR`) inherits another
+session's `HC_TERMINAL_ID` and `LIMEN_SESSION`, so its hooks do nothing at all. Labelling needs
+neither Emacs nor the holder, fails silently, and gives up after half a second; `bin/limen` without
+`limen-io` does not label.

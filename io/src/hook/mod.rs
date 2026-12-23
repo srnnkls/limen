@@ -18,10 +18,12 @@ use wire::{ACK, ShimAnswer};
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Whether a hook runs inside an agent Limen launched or an hc terminal, per `var`.
-pub fn in_session(var: &impl Fn(&str) -> Option<String>) -> bool {
-    ["LIMEN_SESSION", "HC_TERMINAL_ID"]
-        .iter()
-        .any(|name| var(name).is_some_and(|value| !value.is_empty()))
+///
+/// A Claude background job (`CLAUDE_JOB_DIR`) inherits both variables from another session.
+pub fn in_session(provider: Provider, var: &impl Fn(&str) -> Option<String>) -> bool {
+    let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
+    let background = provider == Provider::Claude && set("CLAUDE_JOB_DIR");
+    !background && (set("LIMEN_SESSION") || set("HC_TERMINAL_ID"))
 }
 
 /// Runs the hook for `provider`, reading the payload from `input` and printing to `output`.
@@ -34,8 +36,7 @@ pub fn run(
     cwd: &Path,
     var: impl Fn(&str) -> Option<String>,
 ) {
-    let background = var("CLAUDE_CODE_SESSION_KIND").as_deref() == Some("bg");
-    if !in_session(&var) && !background {
+    if !in_session(provider, &var) {
         return;
     }
     let mut payload = Vec::new();
@@ -43,14 +44,7 @@ pub fn run(
         return;
     }
     let runtime = Runtime::from_env(&var);
-    label::update(
-        provider,
-        &payload,
-        &runtime,
-        &var,
-        label::process_env,
-        label::process,
-    );
+    label::update(provider, &payload, &runtime, &var, label::process);
     let frame = HookFrame {
         provider,
         session: var("LIMEN_SESSION"),
@@ -111,16 +105,28 @@ mod tests {
 
     #[test]
     fn runs_only_inside_a_known_agent() {
-        assert!(in_session(
-            &|name: &str| (name == "LIMEN_SESSION").then(|| "s".into())
-        ));
-        assert!(in_session(
-            &|name: &str| (name == "HC_TERMINAL_ID").then(|| "t3".into())
-        ));
-        assert!(!in_session(
-            &|name: &str| (name == "HC_TERMINAL_ID").then(String::new)
-        ));
-        assert!(!in_session(&|_: &str| None));
+        assert!(in_session(Provider::Claude, &|name: &str| (name
+            == "LIMEN_SESSION")
+            .then(|| "s".into())));
+        assert!(in_session(Provider::Claude, &|name: &str| (name
+            == "HC_TERMINAL_ID")
+            .then(|| "t3".into())));
+        assert!(!in_session(Provider::Claude, &|name: &str| (name
+            == "HC_TERMINAL_ID")
+            .then(String::new)));
+        assert!(!in_session(Provider::Claude, &|_: &str| None));
+    }
+
+    #[test]
+    fn a_claude_background_job_is_no_known_agent() {
+        let inherited = |name: &str| match name {
+            "LIMEN_SESSION" => Some("s".into()),
+            "HC_TERMINAL_ID" => Some("t3".into()),
+            "CLAUDE_JOB_DIR" => Some("/jobs/3765d2d4".into()),
+            _ => None,
+        };
+        assert!(!in_session(Provider::Claude, &inherited));
+        assert!(in_session(Provider::Codex, &inherited));
     }
 
     #[test]
