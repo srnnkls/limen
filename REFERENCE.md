@@ -666,7 +666,7 @@ limen hook claude|codex|pi|omp
 
 Read a hook payload from standard input and print the harness's hook output. Exits 0 without
 output unless `LIMEN_SESSION` or `HC_TERMINAL_ID` is set, in a Claude background job
-(`CLAUDE_JOB_DIR`), when Emacs does not answer within `LIMEN_HOOK_TIMEOUT` seconds, and on any
+(`CLAUDE_JOB_DIR`) no terminal shows, when Emacs does not answer within `LIMEN_HOOK_TIMEOUT` seconds, and on any
 error. The payload is described in [docs/hook-payload.md](docs/hook-payload.md).
 
 ### limen eval

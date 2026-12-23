@@ -141,6 +141,7 @@ It labels on every `SessionStart`, since `/clear`, resume and fork start a new s
 other event whose `session_id` differs from the one last written to that terminal. The terminal is
 `HC_TERMINAL_ID` on the core at `HC_TERMINAL_SOCKET`. A Claude subagent's hook and a Codex thread
 nested in the agent label nothing. A Claude background job (`CLAUDE_JOB_DIR`) inherits another
-session's `HC_TERMINAL_ID` and `LIMEN_SESSION`, so its hooks do nothing at all. Labelling needs
-neither Emacs nor the holder, fails silently, and gives up after half a second; `bin/limen` without
+session's `HC_TERMINAL_ID` and `LIMEN_SESSION`; its hooks take the terminal showing it instead,
+which linea's `hc-terminal` crate finds, and do nothing while none does. Labelling needs neither
+Emacs nor the holder, fails silently, and gives up after half a second; `bin/limen` without
 `limen-io` does not label.

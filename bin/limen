@@ -51,9 +51,9 @@ Answer an agent prompt hook with Emacs context.
 Reads the hook payload from standard input and prints the hook's JSON
 output, and labels the agent's hc terminal with the harness session (see
 docs/hook-payload.md).  Does nothing without LIMEN_SESSION or HC_TERMINAL_ID
-or in a Claude background job, gives up silently when Emacs does not
-answer within LIMEN_HOOK_TIMEOUT seconds (3 by default), and never fails
-the prompt: every error exits 0 without output.
+or in a Claude background job no terminal shows, gives up silently when
+Emacs does not answer within LIMEN_HOOK_TIMEOUT seconds (3 by default), and
+never fails the prompt: every error exits 0 without output.
 
 Usage: limen hook <PROVIDER>
 
@@ -506,6 +506,10 @@ decode() {
 
 argument_fields=
 
+io_program() {
+    echo "${LIMEN_IO:-$(command -v limen-io || echo "${0%/*}/../target/release/limen-io")}"
+}
+
 add_caller_field() {
     [ -n "$2" ] || return 0
     caller_fields="$caller_fields,\"$1\":\"$(printf '%s' "$2" | encode)\""
@@ -581,11 +585,9 @@ case ${1-} in
         if [ -z "${LIMEN_SESSION:-}" ] && [ -z "${HC_TERMINAL_ID:-}" ]; then
             exit 0
         fi
-        if [ "$2" = claude ] && [ -n "${CLAUDE_JOB_DIR:-}" ]; then
-            exit 0
-        fi
-        io=${LIMEN_IO:-$(command -v limen-io || echo "${0%/*}/../target/release/limen-io")}
+        io=$(io_program)
         [ ! -x "$io" ] || exec "$io" hook "$2"
+        [ -z "${CLAUDE_JOB_DIR:-}" ] || exit 0
         method=hook
         provider=$2
         quiet=true
@@ -1197,6 +1199,13 @@ cwd_base64=$(printf '%s' "$cwd" | encode)
 case $method in
     call)
         caller_fields=
+        if [ -n "${CLAUDE_JOB_DIR:-}" ]; then
+            shown=$("$(io_program)" terminal 2>/dev/null) || shown=
+            LIMEN_SESSION=
+            { read -r HC_TERMINAL_SOCKET; read -r HC_TERMINAL_ID; } <<EOF || true
+$shown
+EOF
+        fi
         add_caller_field session_base64 "${LIMEN_SESSION:-}"
         add_caller_field server_base64 "${HC_TERMINAL_SOCKET:-}"
         add_caller_field pane_base64 "${HC_TERMINAL_ID:-}"

@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hc_terminal::Terminal;
 use serde_json::{Map, Value, json};
 
 use crate::hook::model::Provider;
+use crate::origin::Origin;
 use crate::runtime::Runtime;
 
 /// The longest the label request waits on the hc core.
@@ -34,31 +36,6 @@ pub struct Process {
 struct Foreground {
     pid: u32,
     name: String,
-}
-
-/// An hc terminal and the core socket it lives on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Terminal {
-    /// The hc core's socket path.
-    pub socket: String,
-    /// The terminal's id on that core.
-    pub terminal: String,
-}
-
-impl Terminal {
-    /// The terminal `HC_TERMINAL_SOCKET` and `HC_TERMINAL_ID` name in `var`.
-    fn from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
-        let set = |name: &str| var(name).filter(|value| !value.is_empty());
-        Some(Self {
-            socket: set("HC_TERMINAL_SOCKET")?,
-            terminal: set("HC_TERMINAL_ID")?,
-        })
-    }
-
-    /// The name of this terminal's record of its last labelled session.
-    fn record_name(&self) -> String {
-        URL_SAFE_NO_PAD.encode(format!("{}\0{}", self.socket, self.terminal))
-    }
 }
 
 /// The harness session a hook payload names.
@@ -136,6 +113,11 @@ pub fn request(terminal: &str, session: &Session, provider: Provider) -> String 
     format!("{request}\n")
 }
 
+/// The name of the record of the session `terminal` was last labelled with.
+fn record_name(terminal: &Terminal) -> String {
+    URL_SAFE_NO_PAD.encode(format!("{}\0{}", terminal.socket, terminal.id))
+}
+
 /// Whether hook process `hook` runs under `foreground` rather than under an agent it started.
 ///
 /// The walk up from `hook` stops at the first process named like `foreground`: a headless
@@ -200,6 +182,7 @@ pub fn update(
     payload: &[u8],
     runtime: &Runtime,
     var: impl Fn(&str) -> Option<String>,
+    origin: &Origin,
     process_of: impl Fn(u32) -> Option<Process>,
 ) {
     let Ok(payload) = serde_json::from_slice::<Value>(payload) else {
@@ -208,18 +191,20 @@ pub fn update(
     let Some(session) = Session::read(provider, &payload, &var) else {
         return;
     };
-    let Some(target) = Terminal::from_vars(&var) else {
+    let Some(target) = &origin.terminal else {
         return;
     };
-    let record = runtime.labels().join(target.record_name());
+    let record = runtime.labels().join(record_name(target));
     if !session.start && fs::read_to_string(&record).is_ok_and(|last| last == session.id) {
         return;
     }
-    if foreground(&target).is_some_and(|agent| !runs_under(&agent, std::process::id(), &process_of))
+    if !origin.background
+        && foreground(target)
+            .is_some_and(|agent| !runs_under(&agent, std::process::id(), &process_of))
     {
         return;
     }
-    if call(&target, &request(&target.terminal, &session, provider)).is_ok() {
+    if call(target, &request(&target.id, &session, provider)).is_ok() {
         let _ = remember(runtime, &record, &session.id);
     }
 }
@@ -230,7 +215,7 @@ fn foreground(target: &Terminal) -> Option<Foreground> {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "terminal.get",
-        "params": {"terminal": target.terminal},
+        "params": {"terminal": target.id},
     });
     let result = call(target, &format!("{request}\n")).ok()?;
     let foreground = result.get("foreground")?;
@@ -265,8 +250,9 @@ fn remember(runtime: &Runtime, record: &Path, session: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Foreground, Process, Session, process, request, runs_under, update};
+    use super::{Foreground, Process, Session, Terminal, process, request, runs_under, update};
     use crate::hook::model::Provider;
+    use crate::origin::Origin;
     use crate::runtime::Runtime;
     use serde_json::{Value, json};
     use std::io::{BufRead, BufReader, Write};
@@ -302,12 +288,14 @@ mod tests {
         })
     }
 
-    fn hc_vars(socket: &Path) -> impl Fn(&str) -> Option<String> {
-        let socket = socket.to_string_lossy().into_owned();
-        move |name: &str| match name {
-            "HC_TERMINAL_SOCKET" => Some(socket.clone()),
-            "HC_TERMINAL_ID" => Some("t2".to_owned()),
-            _ => None,
+    fn origin(socket: &Path, background: bool) -> Origin {
+        Origin {
+            session: None,
+            terminal: Some(Terminal {
+                socket: socket.to_string_lossy().into_owned(),
+                id: "t2".into(),
+            }),
+            background,
         }
     }
 
@@ -425,7 +413,8 @@ mod tests {
                 Provider::Claude,
                 &payload,
                 &runtime,
-                hc_vars(&socket),
+                |_: &str| None,
+                &origin(&socket, false),
                 no_process,
             );
         }
@@ -461,7 +450,8 @@ mod tests {
             Provider::Claude,
             &start().to_string().into_bytes(),
             &runtime,
-            hc_vars(&socket),
+            |_: &str| None,
+            &origin(&socket, false),
             nested,
         );
         let mut done = UnixStream::connect(&socket).unwrap();
@@ -476,5 +466,23 @@ mod tests {
             .collect();
         assert_eq!(methods, ["terminal.get", "done"]);
         assert!(!runtime.labels().exists());
+    }
+
+    #[test]
+    fn a_background_job_labels_the_terminal_showing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("hc.sock");
+        let core = hc_core(&socket, 1, json!({"pid": 4_000_000, "name": "claude"}));
+        update(
+            Provider::Claude,
+            &start().to_string().into_bytes(),
+            &Runtime::at(dir.path().join("limen")),
+            |_: &str| None,
+            &origin(&socket, true),
+            no_process,
+        );
+        let requests = core.join().unwrap();
+        assert_eq!(requests[0]["method"], "terminal.label");
+        assert_eq!(requests[0]["params"]["terminal"], "t2");
     }
 }
