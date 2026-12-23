@@ -1,4 +1,4 @@
-//! `limen-io`: `hook <provider>` runs one hook through the holder; `serve` runs the holder.
+//! `limen-io`: `hook <provider>` runs one hook through the holder, `serve` runs the holder and `terminal` prints the hc socket and terminal showing the agent.
 #![forbid(unsafe_code)]
 
 use std::process::ExitCode;
@@ -8,7 +8,8 @@ use limen_io::hook;
 use limen_io::hook::model::Provider;
 use limen_io::runtime::Runtime;
 
-const USAGE: &str = "usage: limen-io hook <claude|codex|pi|omp> | limen-io serve";
+const USAGE: &str =
+    "usage: limen-io hook <claude|codex|pi|omp> | limen-io serve | limen-io terminal";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -26,6 +27,13 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        ["terminal"] => match hook::terminal(var) {
+            Some(target) => {
+                println!("{}\n{}", target.socket, target.terminal.as_str());
+                ExitCode::SUCCESS
+            }
+            None => ExitCode::FAILURE,
+        },
         ["serve"] => match holder::serve(&Runtime::from_env(var)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(HolderError::NotOwner) => ExitCode::from(u8::try_from(NOT_OWNER).unwrap_or(1)),

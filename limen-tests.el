@@ -1795,6 +1795,7 @@
                                       (concat "LIMEN_CAPTURE=" capture)
                                       (concat "LIMEN_RESPONSE=" response)
                                       "LIMEN_SESSION" "HC_TERMINAL_ID" "LIMEN_FAIL"
+                                      "CLAUDE_JOB_DIR"
                                       "LIMEN_SLOW" "HC_TERMINAL_SOCKET")
                                 process-environment)))
                    (with-temp-buffer
@@ -1837,10 +1838,13 @@
                 (should (equal (decoded (alist-get 'server_base64 request))
                                "/tmp/hc.sock"))
                 (should (equal (decoded (alist-get 'pane_base64 request)) "t7"))))
-            (pcase-let ((`(,status . ,text) (run nil "hook" "claude")))
-              (should (= status 0))
-              (should (equal text ""))
-              (should-not (file-exists-p capture)))
+            (dolist (environment '(nil
+                                   ("LIMEN_SESSION=limen-1" "HC_TERMINAL_ID=t7"
+                                    "CLAUDE_JOB_DIR=/jobs/3765d2d4")))
+              (pcase-let ((`(,status . ,text) (run environment "hook" "claude")))
+                (should (= status 0))
+                (should (equal text ""))
+                (should-not (file-exists-p capture))))
             (pcase-let ((`(,status . ,text)
                          (run '("LIMEN_SESSION=limen-1" "LIMEN_FAIL=1")
                               "hook" "claude")))
@@ -1892,6 +1896,7 @@
 (ert-deftest limen-launcher-call-names-its-caller-and-loads-review ()
   (let* ((directory (make-temp-file "limen-call-cli" t))
          (client (expand-file-name "emacsclient" directory))
+         (io (expand-file-name "limen-io" directory))
          (capture (expand-file-name "expression" directory))
          (launcher (expand-file-name
                     "bin/limen"
@@ -1912,7 +1917,7 @@
                                       (concat "LIMEN_CAPTURE=" capture)
                                       (concat "LIMEN_RESPONSE=" response)
                                       "LIMEN_SESSION" "HC_TERMINAL_ID"
-                                      "HC_TERMINAL_SOCKET")
+                                      "HC_TERMINAL_SOCKET" "CLAUDE_JOB_DIR")
                                 process-environment)))
                    (with-temp-buffer
                      (should (zerop (apply #'process-file launcher nil t nil
@@ -1946,6 +1951,20 @@
                                       (forms annotations) :test #'equal)
                          (cl-position 'limen-server-dispatch (forms annotations)
                                       :key #'car-safe)))
+              (let ((job (append '("CLAUDE_JOB_DIR=/claude/jobs/af18dfad") caller)))
+                (with-temp-file io
+                  (insert "#!/bin/sh\n[ \"$1\" = terminal ] && printf '/hc.sock\\nt9\\n'\n"))
+                (set-file-modes io #o700)
+                (let ((call (request (run (cons (concat "LIMEN_IO=" io) job)
+                                          "buffer" "list"))))
+                  (should (equal (decoded (alist-get 'server_base64 call)) "/hc.sock"))
+                  (should (equal (decoded (alist-get 'pane_base64 call)) "t9"))
+                  (should-not (assq 'session_base64 call)))
+                (let ((call (request (run (cons "LIMEN_IO=false" job)
+                                          "buffer" "list"))))
+                  (should-not (assq 'server_base64 call))
+                  (should-not (assq 'pane_base64 call))
+                  (should-not (assq 'session_base64 call))))
               (let ((call (request (run '("HC_TERMINAL_ID=t7") "buffer" "list"))))
                 (should (equal (decoded (alist-get 'pane_base64 call)) "t7"))
                 (should-not (assq 'session_base64 call))

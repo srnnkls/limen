@@ -9,20 +9,16 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::label;
+use crate::background;
+use crate::hc::Target;
+use crate::label::{self, Session};
+use crate::origin::{Origin, Place};
 use crate::runtime::Runtime;
 use model::{Hook, HookFrame, Provider};
 use wire::{ACK, ShimAnswer};
 
 /// The longest a hook waits for the holder's answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Whether a hook runs inside an agent Limen launched or an hc terminal, per `var`.
-pub fn in_session(var: &impl Fn(&str) -> Option<String>) -> bool {
-    ["LIMEN_SESSION", "HC_TERMINAL_ID"]
-        .iter()
-        .any(|name| var(name).is_some_and(|value| !value.is_empty()))
-}
 
 /// Runs the hook for `provider`, reading the payload from `input` and printing to `output`.
 ///
@@ -34,28 +30,43 @@ pub fn run(
     cwd: &Path,
     var: impl Fn(&str) -> Option<String>,
 ) {
-    let background = var("CLAUDE_CODE_SESSION_KIND").as_deref() == Some("bg");
-    if !in_session(&var) && !background {
+    let Some(origin) = Origin::parse(&var) else {
         return;
-    }
+    };
     let mut payload = Vec::new();
     if input.take(64 << 20).read_to_end(&mut payload).is_err() {
         return;
     }
     let runtime = Runtime::from_env(&var);
-    label::update(
-        provider,
-        &payload,
-        &runtime,
-        &var,
-        label::process_env,
-        label::process,
-    );
+    let session = serde_json::from_slice(&payload)
+        .ok()
+        .and_then(|payload| Session::read(provider, &payload, &var));
+    let place = match origin {
+        Origin::Interactive(place) => {
+            if let (Some(target), Some(session)) = (place.target(), &session) {
+                label::own(target, session, &runtime, label::process);
+            }
+            place
+        }
+        Origin::Background(job) => {
+            let Ok(sighting) = background::observe(&job) else {
+                return;
+            };
+            if let Some(session) = &session {
+                label::follow(&job, &sighting, session, &runtime, label::process);
+            }
+            let Some(viewer) = sighting.viewing.viewer() else {
+                return;
+            };
+            Place::Terminal(job.target(viewer))
+        }
+    };
+    let target = place.target();
     let frame = HookFrame {
         provider,
-        session: var("LIMEN_SESSION"),
-        server: var("HC_TERMINAL_SOCKET"),
-        pane: var("HC_TERMINAL_ID"),
+        session: place.session().map(str::to_owned),
+        server: target.map(|target| target.socket.clone()),
+        pane: target.map(|target| target.terminal.as_str().to_owned()),
         cwd: cwd.to_string_lossy().into_owned(),
         payload,
     };
@@ -63,6 +74,17 @@ pub fn run(
         return;
     };
     let _ = deliver(&runtime, hook.frame(), output);
+}
+
+/// The hc terminal showing the agent whose environment `var` reads.
+pub fn terminal(var: impl Fn(&str) -> Option<String>) -> Option<Target> {
+    match Origin::parse(var)? {
+        Origin::Interactive(place) => place.target().cloned(),
+        Origin::Background(job) => {
+            let sighting = background::observe(&job).ok()?;
+            sighting.viewing.viewer().map(|viewer| job.target(viewer))
+        }
+    }
 }
 
 fn deliver(runtime: &Runtime, event: &HookFrame, mut output: impl Write) -> io::Result<()> {
@@ -104,24 +126,10 @@ fn spool(runtime: &Runtime, event: &HookFrame) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{in_session, run};
+    use super::run;
     use crate::hook::model::Provider;
     use crate::runtime::Runtime;
     use std::path::Path;
-
-    #[test]
-    fn runs_only_inside_a_known_agent() {
-        assert!(in_session(
-            &|name: &str| (name == "LIMEN_SESSION").then(|| "s".into())
-        ));
-        assert!(in_session(
-            &|name: &str| (name == "HC_TERMINAL_ID").then(|| "t3".into())
-        ));
-        assert!(!in_session(
-            &|name: &str| (name == "HC_TERMINAL_ID").then(String::new)
-        ));
-        assert!(!in_session(&|_: &str| None));
-    }
 
     #[test]
     fn prints_nothing_and_spools_when_the_holder_died() {
