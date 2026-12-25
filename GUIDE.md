@@ -799,6 +799,24 @@ sent before. Skills are asked for once Emacs is first idle, so the first complet
 `M-x limen-complete-forget` drops the cached files and skills. `limen-complete-sources` maps the
 opening characters to their functions.
 
+In a Herdr agent terminal, `@` stays the harness's own picker. Behind it, `C-SPC` completes the
+reference in the buffer, through Corfu where Corfu is on, and `C-;` in the minibuffer, both offering
+what `@` completes in a field: a project file, or a path written from `~`, `/` or `.`. The pick
+replaces what was typed behind the `@`; a directory stays open for the next step. Elsewhere in the
+terminal both keys keep their usual binding.
+
+In a field and in the terminal, `C-c C-f` reads any file from the home directory on and inserts its
+absolute name; in the terminal it is pasted, so the agent's own prompt receives it.
+`limen-complete-read-file` also offers the files of one directory, newest first, so a picker over
+a folder of your own is a short command bound in `limen-complete-insert-mode-map`:
+
+```elisp
+(defun my-insert-download (file)
+  (interactive (list (limen-complete-read-file "Download: " "~/Downloads/" "\\.pdf\\'")))
+  (limen-complete-insert-file file))
+(keymap-set limen-complete-insert-mode-map "C-c C-d" #'my-insert-download)
+```
+
 ## Review threads
 
 A review thread is a scholia thread held as a conversation with one Herdr agent. Each of your
