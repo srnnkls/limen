@@ -184,10 +184,14 @@ name is the one that answers for it."
   "Return the skills Codex lists for ROOT, as name and description.
 Codex resolves its own, the project's and its bundled skills, so its
 answer is taken over reading the directories they live in."
-  (let ((default-directory (or root default-directory)))
+  (let ((default-directory (or root default-directory))
+        (environment process-environment)
+        (path exec-path))
     (with-temp-buffer
-      (when (zerop (ignore-errors
-                     (call-process "codex" nil t nil "debug" "prompt-input")))
+      (setq-local process-environment environment
+                  exec-path path)
+      (when (eq 0 (ignore-errors
+                    (call-process "codex" nil t nil "debug" "prompt-input")))
         (goto-char (point-min))
         (let (skills)
           (dolist (message (ignore-errors (json-parse-buffer :object-type 'alist
